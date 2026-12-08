@@ -1,0 +1,362 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
+
+import {
+  appendSegment,
+  buildPersona,
+  cacheHitPercent,
+  formatQuota,
+  joinPath,
+  matchPersona,
+  renderPersonaPrompt,
+  type Persona,
+  type PersonaManifest,
+  type UsageLike,
+} from './personas'
+
+type $ = EngineInterface
+
+type Settings = {
+  /** The persona id new conversations use, or 'none'. */
+  active: string
+  /** Where external `*-persona` packages live; '' means ~/.claude/personas. */
+  externalDir: string
+  /** Whether the status line shows the usage segment. */
+  showQuota: boolean
+}
+
+const DEFAULTS: Settings = { active: 'xiaoke-persona', externalDir: '', showQuota: true }
+const SECTION_ID = 'persona-hub:persona'
+const PICKER = 'persona-picker'
+const IMAGE_RE = /\.(?:png|jpe?g|webp|gif)$/i
+
+const statusAtom = atom({ plugin: 'persona-hub', key: 'status' } as const, null)
+const quotaAtom = atom({ plugin: 'persona-hub', key: 'quota' } as const, null)
+
+let catalog: Persona[] | null = null
+let rendered: { id: string; text: string } | null = null
+/**
+ * The persona the running conversation's system prompt carries: an id, '' for
+ * none, undefined before its first message. A section is fixed for a whole
+ * conversation, so a switch shows as pending until /clear or a compaction.
+ */
+let threadPersona: string | undefined
+let lastUsage: UsageLike | null = null
+let lastCacheHit: number | null = null
+
+async function readSettings($: $): Promise<Settings> {
+  const raw = (await $.store.get('settings')) as Partial<Settings> | undefined
+  return {
+    active: typeof raw?.active === 'string' && raw.active.trim() ? raw.active.trim() : DEFAULTS.active,
+    externalDir: typeof raw?.externalDir === 'string' ? raw.externalDir.trim() : DEFAULTS.externalDir,
+    showQuota: typeof raw?.showQuota === 'boolean' ? raw.showQuota : DEFAULTS.showQuota,
+  }
+}
+
+async function externalDirOf($: $, s: Settings): Promise<string> {
+  if (s.externalDir) return s.externalDir
+  const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? ''
+  return home ? joinPath(home, '.claude', 'personas') : ''
+}
+
+async function listNames($: $, dir: string): Promise<string[]> {
+  try {
+    return (await $.fs.list(dir)).filter(entry => entry.kind === 'file').map(entry => entry.name)
+  } catch {
+    return []
+  }
+}
+
+async function scanPackage($: $, dir: string, folderName: string, source: Persona['source']): Promise<Persona | null> {
+  let manifest: PersonaManifest
+  try {
+    manifest = JSON.parse(String(await $.fs.read(joinPath(dir, 'plugin.json'))))
+  } catch {
+    return null
+  }
+  const flat = joinPath(dir, 'AGENTS.md')
+  const nested = joinPath(dir, 'rules', 'AGENTS.md')
+  const rulesPath = (await $.fs.exists(flat)) ? flat : (await $.fs.exists(nested)) ? nested : null
+  if (!rulesPath) return null
+
+  const images: Record<string, string> = {}
+  for (const name of await listNames($, joinPath(dir, 'assets'))) if (IMAGE_RE.test(name)) images[name] = joinPath(dir, 'assets', name)
+  for (const name of await listNames($, dir)) if (IMAGE_RE.test(name)) images[name] = joinPath(dir, name)
+
+  return buildPersona({ id: folderName, manifest, source, dir, rulesPath, images })
+}
+
+async function scanFolder($: $, root: string, source: Persona['source']): Promise<Persona[]> {
+  if (!root) return []
+  let entries
+  try {
+    entries = await $.fs.list(root)
+  } catch {
+    return []
+  }
+  const found: Persona[] = []
+  for (const entry of entries) {
+    if ((entry.kind !== 'dir' && !entry.isLink) || !entry.name.endsWith('-persona')) continue
+    const persona = await scanPackage($, joinPath(root, entry.name), entry.name, source)
+    if (persona) found.push(persona)
+  }
+  return found
+}
+
+/** Built-in packages first; an external package with the same id replaces the built-in one. */
+async function discover($: $): Promise<Persona[]> {
+  if (catalog) return catalog
+  const s = await readSettings($)
+  const builtin = await scanFolder($, joinPath($.plugin.root, 'personas'), 'builtin')
+  const external = await scanFolder($, await externalDirOf($, s), 'external')
+  const byId = new Map<string, Persona>()
+  for (const persona of [...builtin, ...external]) byId.set(persona.id, persona)
+  catalog = [...byId.values()]
+  return catalog
+}
+
+async function activePersona($: $): Promise<Persona | null> {
+  const s = await readSettings($)
+  if (s.active === 'none') return null
+  return (await discover($)).find(p => p.id === s.active) ?? null
+}
+
+async function personaPrompt($: $): Promise<{ id: string; text: string } | null> {
+  const persona = await activePersona($)
+  if (!persona) return null
+  if (rendered?.id === persona.id) return rendered
+  try {
+    rendered = { id: persona.id, text: renderPersonaPrompt(persona, String(await $.fs.read(persona.rulesPath))) }
+  } catch {
+    rendered = null
+  }
+  return rendered
+}
+
+const label = (p: Persona | null | undefined) => (p ? `${p.emoji} ${p.shortName}` : '无人设')
+const isPending = (activeId: string) => threadPersona !== undefined && threadPersona !== activeId
+
+async function refreshStatus($: $): Promise<void> {
+  const active = await activePersona($)
+  const list = await discover($)
+  let text: string | null = active ? label(active) : null
+  if (isPending(active?.id ?? '')) text = `${label(list.find(p => p.id === threadPersona))} → ${label(active)}（/clear 后生效）`
+  await update($, statusAtom, () => text)
+}
+
+async function refreshQuota($: $): Promise<void> {
+  const s = await readSettings($)
+  const text = s.showQuota ? formatQuota(lastUsage, lastCacheHit) : null
+  await update($, quotaAtom, () => text)
+}
+
+function switchMessage(target: Persona | null): string {
+  const now = target ? `已切换为 ${label(target)}。` : '已停用人设。'
+  const when = isPending(target?.id ?? '') ? '当前对话的系统提示保持不变；输入 /clear 开始新对话后生效。' : '从下一条消息起生效。'
+  return `${now}${when}`
+}
+
+/** A pick in the picker: store it, close the dialog, say when it applies. */
+async function choose($: $, id: string): Promise<void> {
+  const s = await readSettings($)
+  await $.store.set('settings', { ...s, active: id })
+  rendered = null
+  await refreshStatus($)
+  await $.ui.close({ id: PICKER })
+  $.ui.toast(switchMessage((await discover($)).find(p => p.id === id) ?? null))
+}
+
+async function listText($: $): Promise<string> {
+  const s = await readSettings($)
+  const list = await discover($)
+  const active = list.find(p => p.id === s.active) ?? null
+  const lines: string[] = []
+  if (s.active !== 'none' && !active) lines.push(`当前设置的人设“${s.active}”没有找到，暂不注入。`)
+  else lines.push(`新对话使用：${active ? `${label(active)}（${active.id}）` : '无人设'}`)
+  if (isPending(active?.id ?? '')) lines.push(`本对话仍在使用：${label(list.find(p => p.id === threadPersona))}，输入 /clear 后切换。`)
+  lines.push('', '可用人设：')
+  for (const p of list) {
+    const mark = p.id === active?.id ? '●' : '○'
+    lines.push(`  ${mark} ${p.emoji} ${p.shortName}  ${p.id}  ${p.source === 'builtin' ? '内置' : '外部'}${p.description ? `  ${p.description.slice(0, 40)}${p.description.length > 40 ? '…' : ''}` : ''}`)
+  }
+  if (!list.length) lines.push('  （没有找到人设包）')
+  lines.push(
+    '',
+    `外部人设目录：${(await externalDirOf($, s)) || '（未知）'}`,
+    '用法：/persona 打开选择框 · /persona <名字> 切换 · /persona off 停用 · /persona list 列表 · /persona preview 预览注入内容',
+    '　　　/persona reload 重新扫描 · /persona dir [路径] 外部目录 · /persona quota on|off 状态栏额度',
+  )
+  return lines.join('\n')
+}
+
+const brief = (text: string, max = 28) => (text.length > max ? `${text.slice(0, max)}…` : text)
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    const started = await next(e)
+    catalog = null
+    rendered = null
+    // Earlier versions pinned a notice (drawn with a warning mark); the status line replaces it.
+    $.ui.status(undefined)
+    await $.command.register({
+      name: 'persona',
+      description: '人设：选择、切换或停用当前人设',
+      argumentHint: '[名字|off|list|preview|reload|quota on|off|dir <路径>]',
+    })
+    await refreshStatus($)
+    const usage = await $.session.usage()
+    lastUsage = { context: usage.context, rateLimits: usage.rateLimits, ...(usage.cost ? { cost: usage.cost } : {}) }
+    await refreshQuota($)
+    return started
+  })
+
+  // The persona joins the system prompt as one session-scoped section. The
+  // engine keeps a conversation's recorded prompt, so a switch applies from
+  // the next conversation (/clear) or compaction on.
+  on('prompt.compose', async ($, e, next) => {
+    const composed = await next(e)
+    if (e.traits.includes('bare') || e.traits.includes('teammate')) return composed
+    const prompt = await personaPrompt($)
+    if (!prompt) return composed
+    return { sections: [...composed.sections.filter(s => s.id !== SECTION_ID), { id: SECTION_ID, text: prompt.text, scope: 'session' as const }] }
+  })
+
+  // A prompt composed before the conversation's first request may still
+  // change; the first message the person sends is what fixes it.
+  on('prompt.submit', async ($, e, next) => {
+    if (!e.command && threadPersona === undefined) {
+      threadPersona = (await activePersona($))?.id ?? ''
+      await refreshStatus($)
+    }
+    return next(e)
+  })
+
+  on('session.load', async ($, e, next) => {
+    const loaded = await next(e)
+    threadPersona = undefined
+    lastCacheHit = null
+    await refreshStatus($)
+    await refreshQuota($)
+    return loaded
+  })
+
+  on('session.compact', async ($, e, next) => {
+    const compacted = await next(e)
+    threadPersona = undefined
+    await refreshStatus($)
+    return compacted
+  })
+
+  // Usage figures are pushed after each turn and whenever a rate-limit window moves a point.
+  on('session.measure', async ($, e, next) => {
+    lastUsage = { context: e.context, rateLimits: e.rateLimits, ...(e.cost ? { cost: e.cost } : {}) }
+    await refreshQuota($)
+    return next(e)
+  })
+
+  // The cache figure is the main loop's last turn: every request it made, summed.
+  on('turn.complete', async ($, e, next) => {
+    const hit = e.agentId === undefined ? cacheHitPercent(e.usage) : null
+    if (hit !== null) {
+      lastCacheHit = hit
+      await refreshQuota($)
+    }
+    return next(e)
+  })
+
+  // Drawn into the status line under the prompt: dim text, no warning mark.
+  on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
+    let text = e.props.text
+    for (const part of [await read($, statusAtom), await read($, quotaAtom)]) if (part) text = appendSegment(text, part, e.props.columns)
+    return text === e.props.text ? next(e) : next({ ...e, props: { ...e.props, text } })
+  })
+
+  // `/persona` with no arguments: a dialog to walk with the arrows, as /model has.
+  on('ui.render', { component: 'Pane', requestId: PICKER }, async ($, e) => {
+    const { Box, Text, Button } = $.ui.resolve(e)
+    const s = await readSettings($)
+    const list = await discover($)
+    const current = s.active
+    const rows = [
+      ...list.map(p => ({ id: p.id, title: `${p.emoji} ${p.shortName}`, note: `${p.source === 'builtin' ? '内置' : '外部'} · ${brief(p.description)}` })),
+      { id: 'none', title: '🚫 不使用人设', note: '恢复 Claude Code 默认风格' },
+    ]
+    const footer = threadPersona !== undefined
+      ? '↑↓ 选择 · Enter 确认 · Esc 取消 · 本对话已开始，切换后输入 /clear 生效'
+      : '↑↓ 选择 · Enter 确认 · Esc 取消'
+    return (
+      <Box flexDirection="column">
+        {rows.map((row, i) => (
+          <Button
+            key={row.id}
+            plain
+            hotkey={i < 9 ? String(i + 1) : undefined}
+            autoFocus={row.id === current ? true : undefined}
+            onPress={() => choose($, row.id)}
+          >
+            {row.id === current ? '● ' : '○ '}
+            {row.title}
+            <Text dimColor>{`  ${row.note}`}</Text>
+          </Button>
+        ))}
+        <Text dimColor>{footer}</Text>
+      </Box>
+    )
+  })
+
+  on('command.run', { command: 'persona' }, async ($, e) => {
+    const [verb = '', ...rest] = e.args.trim().split(/\s+/).filter(Boolean)
+    const arg = rest.join(' ')
+    const s = await readSettings($)
+
+    if (!verb) {
+      const list = await discover($)
+      const opened = await $.ui.open({ id: PICKER, title: '选择人设', focus: true, closeOnEscape: true, holdToasts: true, rows: list.length + 3 })
+      if (opened.isPlaced) return { text: '选择人设：↑↓ 移动，Enter 确认，Esc 取消。' }
+      return { text: await listText($) }
+    }
+
+    if (verb === 'list' || verb === '列表') return { text: await listText($) }
+
+    if (verb === 'reload' || verb === '刷新') {
+      catalog = null
+      rendered = null
+      await refreshStatus($)
+      return { text: `已重新扫描。\n\n${await listText($)}` }
+    }
+
+    if (verb === 'dir' || verb === '目录') {
+      await $.store.set('settings', { ...s, externalDir: arg })
+      catalog = null
+      rendered = null
+      await refreshStatus($)
+      return { text: `外部人设目录：${(await externalDirOf($, { ...s, externalDir: arg })) || '（未知）'}\n\n${await listText($)}` }
+    }
+
+    if (verb === 'quota' || verb === '额度') {
+      const flag = arg.toLowerCase()
+      if (!['on', 'off', '开', '关'].includes(flag)) return { text: `状态栏额度：${s.showQuota ? '开启' : '关闭'}。用 /persona quota on 或 off 切换。` }
+      await $.store.set('settings', { ...s, showQuota: flag === 'on' || flag === '开' })
+      await refreshQuota($)
+      return { text: `状态栏额度：${flag === 'on' || flag === '开' ? '开启' : '关闭'}。` }
+    }
+
+    if (verb === 'preview' || verb === '预览') {
+      const prompt = await personaPrompt($)
+      return { text: prompt ? `注入系统提示的人设段（${prompt.text.length} 字）：\n\n${prompt.text}` : '当前没有激活的人设，不注入任何内容。' }
+    }
+
+    let target: Persona | null = null
+    if (!['off', 'none', '关闭', '停用'].includes(verb)) {
+      const found = matchPersona(await discover($), e.args)
+      if (!found) return { text: `没有找到“${e.args.trim()}”。\n\n${await listText($)}` }
+      if (Array.isArray(found)) return { text: `“${e.args.trim()}”匹配到多个人设：${found.map(p => p.shortName).join('、')}，请写得更具体一些。` }
+      target = found
+    }
+
+    await $.store.set('settings', { ...s, active: target?.id ?? 'none' })
+    rendered = null
+    await refreshStatus($)
+    return { text: switchMessage(target) }
+  })
+}

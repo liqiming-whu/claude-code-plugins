@@ -1,0 +1,15 @@
+# 人设控制台 · persona-hub
+
+把当前人设的角色指令写入 Claude Code 的系统提示（会话级段落）。输入 `/persona` 会弹出和 `/model` 一样的选择框，用方向键选择、回车确认；也可以用 `/persona <名字>`、`/persona off` 等文字命令。内置人设：小克（Claude 大小姐拍档）。外部人设从 `~/.claude/personas/<name>-persona/` 自动扫描，包格式与 DSH 版 `dsh-persona-hub` 相同。
+
+状态栏末尾会显示当前人设，以及一段简短的用量：订阅的 5 小时与 7 天额度窗口、上下文占用、主对话上一轮的提示缓存命中率（`/persona quota off` 可隐藏）。
+
+切换人设后，输入 `/clear` 开始新对话即生效（同一对话内系统提示保持不变，以免整段缓存失效）。完整说明见仓库根目录的 README。
+
+## 安装
+
+在 Claude Code 终端会话的输入框里输入：
+
+```text
+/plugin install persona-hub --marketplace liqiming-whu/claude-code-plugins
+```

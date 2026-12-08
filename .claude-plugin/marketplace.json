@@ -1,0 +1,19 @@
+{
+  "name": "claude-code-plugins",
+  "description": "个人定制的 Claude Code 插件：环境上下文与人设控制台",
+  "owner": {
+    "name": "liqiming-whu"
+  },
+  "plugins": [
+    {
+      "name": "environment-context",
+      "source": "./plugins/environment-context",
+      "description": "每条消息后附加实时环境信息：时间、天气、电量与设备"
+    },
+    {
+      "name": "persona-hub",
+      "source": "./plugins/persona-hub",
+      "description": "人设控制台：把人设注入系统提示，/persona 切换，状态栏显示当前人设"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "name": "environment-context",
+  "version": "0.1.0",
+  "description": "每条消息后附加实时环境信息：时间、天气、电量与设备（移植自 dsh-environment-context）",
+  "license": "MIT",
+  "author": {
+    "name": "liqiming-whu"
+  },
+  "network": {
+    "hosts": [
+      "geocoding-api.open-meteo.com",
+      "api.open-meteo.com",
+      "api.met.no",
+      "wttr.in"
+    ]
+  },
+  "types": "./types/index.d.ts"
+}

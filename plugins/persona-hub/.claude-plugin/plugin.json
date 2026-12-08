@@ -1,0 +1,10 @@
+{
+  "name": "persona-hub",
+  "version": "0.1.0",
+  "description": "人设控制台：把人设注入系统提示，/persona 命令切换，状态栏显示当前人设（移植自 dsh-persona-hub）",
+  "author": {
+    "name": "liqiming-whu"
+  },
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}

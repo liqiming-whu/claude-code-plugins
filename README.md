@@ -1,0 +1,180 @@
+<div align="center">
+
+# ✨ Claude Code Plugins
+
+**个人定制的 Claude Code 插件合集：环境上下文、人设控制台（后续加入侧边面板）**
+
+[![Platform](https://img.shields.io/badge/Platform-Claude%20Code-D97757?style=flat-square)](#)
+[![Personas](https://img.shields.io/badge/Built--in%20Persona-XiaoKe-EC4899?style=flat-square)](#)
+
+</div>
+
+本仓库是 [`dsh-environment-context`](https://github.com/liqiming-whu/dsh-environment-context) 与 [`dsh-persona-hub`](https://github.com/liqiming-whu/dsh-persona-hub) 在 Claude Code 上的移植版，以 Claude Code 插件（mod）的形式实现。
+
+## 📦 插件一览
+
+| 目录 | 插件 | 命令 | 作用 |
+| :--- | :--- | :--- | :--- |
+| [`plugins/environment-context`](./plugins/environment-context) | **环境上下文** | `/env` | 每条消息后附加当前时间、时区、星期、天气、电量与设备信息；`/env` 打开设置面板，状态栏显示天气 |
+| [`plugins/persona-hub`](./plugins/persona-hub) | **人设控制台** | `/persona` | 把人设写入系统提示，`/persona` 上下选择切换；状态栏显示当前人设、额度、上下文与缓存命中。内置 **小克**，并自动扫描 `~/.claude/personas/` 下的外部人设 |
+
+两个插件互相独立，可以单独安装。依赖日期的人设设定（纪念日、生理期等）需要模型看到真实日期，建议两个一起装。
+
+## 🚀 安装
+
+在 Claude Code 终端会话的输入框里输入（按提示输入 `y` 添加插件市场，再选择安装范围）：
+
+```text
+/plugin install environment-context --marketplace liqiming-whu/claude-code-plugins
+/plugin install persona-hub --marketplace liqiming-whu/claude-code-plugins
+```
+
+也可以在命令行里安装：
+
+```bash
+claude plugin install environment-context --marketplace liqiming-whu/claude-code-plugins
+claude plugin install persona-hub --marketplace liqiming-whu/claude-code-plugins
+```
+
+桌面应用里不能运行 `/plugin`：点输入框旁的 **+** → **Plugins** → **Add marketplace**，填 `liqiming-whu/claude-code-plugins`，再 **Add plugin**。
+
+### 本地开发
+
+克隆本仓库后，在仓库目录添加本地插件市场，再安装插件：
+
+```bash
+claude plugin marketplace add <本仓库所在目录>
+claude plugin install environment-context@claude-code-plugins
+claude plugin install persona-hub@claude-code-plugins
+```
+
+本地文件夹市场直接读取仓库里的文件：改完代码后在会话里输入 `/reload-plugins` 即可生效，不需要重新安装。
+
+开发时也可以只在单次会话里加载：
+
+```bash
+claude --plugin-dir plugins/environment-context --plugin-dir plugins/persona-hub
+```
+
+## 🌤️ 环境上下文（`/env`）
+
+每次发送消息时，插件把下面这样的一段内容附在消息后面交给模型。你在界面上看不到它，系统提示也不变，所以不会影响提示缓存的命中率：
+
+```text
+【现实环境信息】
+当前时间：2026年12月9日 17:36:49
+时区：UTC+08:00（China Standard Time）
+星期：星期三
+地点：武汉 / 湖北 / 中国
+天气：小雨
+温度：18.2°C（体感：17°C）
+湿度：80%
+风速：9 km/h 东
+电量：77%
+充电状态：未充电
+设备信息：
+设备名称：<设备名称>
+设备型号：<设备型号>
+平台：Microsoft Windows 11
+```
+
+直接输入 `/env` 会打开设置面板：`↑` `↓` 移动，`Enter` 切换开关或轮换取值（语言、天气源、刷新间隔），地点一栏直接输入城市名后回车保存，`Esc` 关闭。关掉“天气”“电量”“设备”这类大项时，它下面的细项会一起收起。面板底部会提示刚才的操作结果，例如“已刷新：☁️ 武汉 · 阴 2.7°C”。
+
+不方便打开面板的场合（例如 `claude -p`）以及习惯敲命令时，下面的文字命令都可以用：
+
+| 命令 | 作用 |
+| :--- | :--- |
+| `/env` | 打开设置面板（无法打开面板时显示设置与注入预览） |
+| `/env status` | 查看当前设置和注入内容预览 |
+| `/env on` / `/env off` | 开启或关闭注入 |
+| `/env city 武汉` | 设置手动地点（默认武汉） |
+| `/env lang zh` / `/env lang en` | 注入语言 |
+| `/env provider auto` | 天气源：`auto`（Open-Meteo → MET Norway → wttr.in 依次容错）或指定其中之一 |
+| `/env refresh 30` | 天气刷新间隔（5–180 分钟） |
+| `/env show 电量 off` | 单项开关：时间、时区、星期、天气、地点、天气状况、温度、体感、湿度、风速、电量、充电状态、设备、设备名称、设备型号、平台、状态栏 |
+| `/env device-name 我的笔记本` | 自定义设备名称，不带参数恢复系统名称 |
+| `/env test` | 立即刷新并预览 |
+| `/env reset` | 恢复默认设置 |
+
+设置保存在插件自己的存储里，跨会话有效，修改后下一条消息起生效。
+
+## 🎭 人设控制台（`/persona`）
+
+直接输入 `/persona` 会弹出和 `/model` 一样的选择框：`↑` `↓` 选择，`Enter` 确认，`Esc` 取消，也可以按数字键 `1`–`9` 直接选中。最后一项是“不使用人设”。
+
+| 命令 | 作用 |
+| :--- | :--- |
+| `/persona` | 打开人设选择框（无法打开时列出可用人设） |
+| `/persona list` | 列出可用人设和当前状态 |
+| `/persona 小克` | 切换人设（名字、id 或 id 去掉 `-persona` 都可以） |
+| `/persona off` | 停用人设 |
+| `/persona preview` | 预览注入系统提示的完整内容 |
+| `/persona reload` | 重新扫描人设目录 |
+| `/persona dir <路径>` | 设置外部人设目录，不带参数恢复默认的 `~/.claude/personas` |
+| `/persona quota on` / `off` | 显示或隐藏状态栏里的额度段 |
+
+**生效时机**：人设写在系统提示里，而 Claude Code 在一个对话里会保持已发送的系统提示不变（否则整段缓存失效）。所以切换后要输入 `/clear` 开始新对话，或等到上下文压缩后才生效。切换后、生效前，状态栏会显示 `☕ 小克 → 🌙 苏晚（/clear 后生效）`。
+
+## 📊 状态栏
+
+两个插件都把自己的内容接在 Claude Code 状态栏（输入框下方那一行）的末尾，暗色文字、不带图标；如果你在设置里配置了自己的 `statusLine` 命令，它们会接在那条命令的输出后面：
+
+```text
+☕ 小克  │  📊 5h 23% · 7d 41% · 上下文 18% · 缓存 97%  │  ☁️ 武汉 · 阴 2.7°C
+```
+
+| 片段 | 含义 |
+| :--- | :--- |
+| `5h` / `7d` | 订阅账号 5 小时与 7 天用量窗口已用的百分比（来自最近一次响应；使用 API Key 时没有窗口，改为显示 `费用≈$0.42（估算）`，是本地按 token 估算的数，不是账单） |
+| `上下文` | 当前上下文窗口已用的比例 |
+| `缓存` | 主对话上一轮的提示缓存命中率：缓存读取 ÷（缓存读取 + 缓存写入 + 未缓存输入），子智能体的轮次不计入 |
+
+终端太窄、一行放不下时，额度段会自动换到下一行，不会被截掉。只在终端界面显示（桌面端与 IDE 暂不绘制这一行）。
+
+### 添加外部人设
+
+人设包格式与 DSH 版相同，放到 `~/.claude/personas/<name>-persona/` 即可：
+
+```text
+<name>-persona/
+├── plugin.json     # name / displayName / description / emoji（状态栏图标）/ suggestedPrompts
+├── AGENTS.md       # 角色指令，也兼容 rules/AGENTS.md
+├── logo.jpg        # 方形头像（留给后续面板）
+├── realistic.jpg   # 主参考图
+└── secondary.jpg   # 第二参考图（或 anime.jpg），图片也可以放在 assets/ 下
+```
+
+`AGENTS.md` 用 `{{REALISTIC_IMAGE_PATH}}`、`{{SECONDARY_IMAGE_PATH}}` 引用参考图，注入时替换成本机绝对路径。DSH 版或 Antigravity 版的人设包也可以直接放进来：注入时会把“DSH 人设控制台”“DSH 全局系统指令”“image-generator”等平台用语换成 Claude Code 的说法，并修正写死的 `assets/` 路径。
+
+## 🔁 与 DSH 版的差异
+
+| DSH 版 | Claude Code 版 |
+| :--- | :--- |
+| 环境快照作为运行时上下文追加在输入末尾 | 作为附加上下文跟在每条用户消息之后，同样不改动系统提示 |
+| 浏览器定位 + 反向地址解析 | 只支持手动城市（终端里没有浏览器） |
+| 浏览器 Battery API | PowerShell 读取 `Win32_Battery`（台式机显示“暂不可用”） |
+| 跟随浏览器语言 | `/env lang` 设置，默认中文 |
+| 设置页（React 表单） | `/env` 设置面板、`/persona` 选择框，以及对应的文字命令 |
+| 人设控制台面板、左侧栏角色卡 | 暂未实现，后续加入侧边面板 |
+| 会话统计 | 状态栏显示额度窗口、上下文占用与缓存命中率 |
+| 会话级人设绑定 | 全局人设设置；切换后新对话生效 |
+| 参考图模式切换、生图链路 | Claude Code 没有生图工具：注入时追加平台说明，生图条款按“没有可用生图工具”的分支执行；接入了生图类 MCP 工具时照常生效 |
+| 兜底时间注入（`persona-hub-time`） | 不需要：时间由环境上下文提供，Claude Code 本身也会提供日期 |
+| 裸模工具预设、dsh-go | 不适用 |
+
+## 🧪 开发与验证
+
+```bash
+claude plugin validate plugins/environment-context
+claude plugin test plugins/environment-context
+claude plugin validate plugins/persona-hub
+claude plugin test plugins/persona-hub
+```
+
+测试覆盖格式化输出、命令解析、PowerShell 编码，以及通过真实插件钩子的端到端流程：环境信息附加到消息后、人设段写入系统提示、外部人设扫描与平台用语转换。网络、PowerShell 与文件系统在测试中用桩替代。
+
+## 📜 许可与图片来源
+
+- 插件代码采用 [MIT](LICENSE)。天气与地理编码代码移植自 `dsh-environment-context`（MIT）。
+- **小克**的参考图沿用 `dsh-persona-hub` / Antigravity Plugins 的同名人设。二次元立绘（`anime.jpg`）出自 ZipZipPipe 的《AI娘化》，由 [ai-girls](https://github.com/shuaizenge/ai-girls) 收录，使用时须署名，限非商业用途。写实参考图仅供个人使用。
+- 天气数据来自 [Open-Meteo](https://open-meteo.com/)、[MET Norway](https://api.met.no/) 与 [wttr.in](https://wttr.in/)。
