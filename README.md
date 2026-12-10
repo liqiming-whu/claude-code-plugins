@@ -44,8 +44,8 @@ claude plugin install persona-hub --marketplace liqiming-whu/claude-code-plugins
 
 ```bash
 claude plugin marketplace add <本仓库所在目录>
-claude plugin install environment-context@claude-code-plugins
-claude plugin install persona-hub@claude-code-plugins
+claude plugin install environment-context@xiaoke-plugins
+claude plugin install persona-hub@xiaoke-plugins
 ```
 
 本地文件夹市场直接读取仓库里的文件：改完代码后在会话里输入 `/reload-plugins` 即可生效，不需要重新安装。
