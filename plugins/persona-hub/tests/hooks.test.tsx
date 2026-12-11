@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
+import { tinted } from '../hooks/personas'
 import type { On } from 'claude-code'
 
 // A tiny file system beneath the plugin: the built-in package and one external one.
@@ -24,9 +25,9 @@ function key(path: string): string {
   return home >= 0 ? `HOME/${p.slice(home + '/HOME/'.length)}` : p
 }
 
-function fakeFs(on: On) {
+function fakeFs(on: On, overrides: Record<string, string> = {}) {
   on('fs.read', (_, e) => {
-    const text = FILES[key(e.path)]
+    const text = overrides[key(e.path)] ?? FILES[key(e.path)]
     if (text === undefined) throw new Error(`ENOENT ${e.path}`)
     return { value: text }
   })
@@ -38,12 +39,19 @@ function fakeFs(on: On) {
   })
 }
 
-/** Stands for the engine beneath the status line: it draws the text it is handed. */
+/**
+ * Stands for the engine beneath the status line: it keeps the text it is
+ * handed, colour escapes and all, and draws it without them.
+ */
 function engineStatusLine(on: On) {
+  const handed: (string | null)[] = []
   on('ui.render', { component: 'StatusLine' }, ($, e) => {
+    handed.push(e.props.text)
     const { Text } = $.ui.resolve(e)
-    return <Text>{e.props.text ?? ''}</Text>
+    // eslint-disable-next-line no-control-regex
+    return <Text>{(e.props.text ?? '').replace(/\x1b\[[0-9;]*m/g, '')}</Text>
   })
+  return { last: () => handed.at(-1) }
 }
 
 const RUN = { origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as const
@@ -63,11 +71,15 @@ const PICKER = {
 } as const
 const TURN = { answer: 'ok', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as const
 
-function setup(on: On, store?: Record<string, unknown>) {
+// 2026-12-07 06:00 UTC: the 7th on every calendar from UTC-6 to UTC+14.
+const NOW = Date.UTC(2026, 11, 7, 6, 0)
+
+function setup(on: On, store?: Record<string, unknown>, files?: Record<string, string>) {
   mock.store(on, store)
   mock.env(on, { USERPROFILE: '/x/HOME' })
-  fakeFs(on)
-  engineStatusLine(on)
+  fakeFs(on, files)
+  const line = engineStatusLine(on)
+  return { clock: mock.clock(on, { now: NOW }), line }
 }
 
 test('the active persona is appended to the system prompt', async ($, on) => {
@@ -202,4 +214,40 @@ test('where no pane can open, /persona alone lists the personas', async ($, on) 
   on('ui.open', () => ({ value: { isPlaced: false, reason: 'headless' } }))
   const run = await $.command.run({ command: 'persona', args: '', ...RUN })
   expect(run.text).toContain('可用人设：')
+})
+
+test('a dated status badge shows in the status line, the list and the picker, and follows the calendar', async ($, on) => {
+  const badged = JSON.stringify({
+    name: 'suwan-persona',
+    displayName: '苏晚 (示例师姐)',
+    emoji: '🌙',
+    statusBadge: {
+      default: { tone: 'sky', text: '常态在线 · 适合喝口热茶慢慢写代码' },
+      schedules: [{ startDay: 5, endDay: 11, tone: 'rose', text: '休整第 {day}/{totalDays} 天（每月 {startDay}–{endDay} 日）· 少派重活' }],
+    },
+  })
+  const { clock, line } = setup(on, { settings: { active: 'suwan-persona' } }, { 'HOME/.claude/personas/suwan-persona/plugin.json': badged })
+  on('prompt.submit', (_, e) => ({ text: e.text, context: e.context }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+
+  await $.prompt.submit({ text: '师姐好', wait: false, origin: { kind: 'composer' } })
+  const status = await $.ui.mount(STATUS_LINE)
+  expect(line.last()).toBe(`🌙 苏晚 · ${tinted('休整第 3/7 天', 'rose')}`)
+  await status.unmount()
+
+  const list = await $.command.run({ command: 'persona', args: 'list', ...RUN })
+  expect(list.text).toContain('      休整第 3/7 天（每月 5–11 日）· 少派重活')
+
+  await $.command.run({ command: 'persona', args: '', ...RUN })
+  const picker = await $.ui.mount(PICKER)
+  expect((await picker.find({ type: 'Text', text: /^🌙 苏晚：/ }))?.text).toBe('🌙 苏晚：休整第 3/7 天（每月 5–11 日）· 少派重活')
+  expect(await picker.find({ type: 'Text', text: /^ {2}休整第 3\/7 天$/ })).toBeDefined()
+  await picker.unmount()
+
+  // Past the 11th the default returns, at the next message.
+  await clock.set(Date.UTC(2026, 11, 12, 6, 0))
+  await $.prompt.submit({ text: '早', wait: false, origin: { kind: 'composer' } })
+  const later = await $.ui.mount(STATUS_LINE)
+  expect(line.last()).toBe(`🌙 苏晚 · ${tinted('常态在线', 'sky')}`)
+  await later.unmount()
 })

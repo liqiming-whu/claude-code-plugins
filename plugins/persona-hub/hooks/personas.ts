@@ -8,6 +8,8 @@ export type PersonaManifest = {
   displayName?: unknown
   description?: unknown
   emoji?: unknown
+  /** dsh-persona-hub 1.11's dated status line: `{ default, schedules }`, read by resolveStatusBadge. */
+  statusBadge?: unknown
 }
 
 export type Persona = {
@@ -24,6 +26,8 @@ export type Persona = {
   secondaryPath: string | null
   /** Every image file of the package by file name, for repairing stale paths in the rules. */
   images: Readonly<Record<string, string>>
+  /** The manifest's `statusBadge`, as written; it is resolved for a date when shown. */
+  badgeConfig: unknown
 }
 
 const IMAGE_RE = /\.(?:png|jpe?g|webp|gif)$/i
@@ -72,6 +76,7 @@ export function buildPersona(input: {
     realisticPath: picked.realistic ? input.images[picked.realistic] ?? null : null,
     secondaryPath: picked.secondary ? input.images[picked.secondary] ?? null : null,
     images: input.images,
+    badgeConfig: input.manifest.statusBadge ?? null,
   }
 }
 
@@ -210,4 +215,95 @@ export function appendSegment(text: string | null | undefined, segment: string, 
   if (!last) return `${text}${segment}`
   const fits = displayWidth(last) + displayWidth(SEPARATOR) + displayWidth(segment) <= columns
   return fits ? `${text}${SEPARATOR}${segment}` : `${text}\n${segment}`
+}
+
+// ---- Status badges ---------------------------------------------------------
+// A port of dsh-persona-hub 1.11.2's declarative badge: a default line and
+// dated schedules in plugin.json. `startDay > endDay` runs into the next
+// month, `month` names the starting month, a start the month lacks skips that
+// month, and an end past the month's last day stops there.
+
+export type BadgeTone = 'indigo' | 'amber' | 'rose' | 'sky' | 'emerald'
+export type PersonaBadge = { tone: BadgeTone; text: string }
+export type CalendarDate = { year: number; month: number; day: number }
+
+/** The base colours of DSH's badge tones. */
+export const BADGE_COLORS: Readonly<Record<BadgeTone, string>> = {
+  indigo: '#6366f1', amber: '#f59e0b', rose: '#f43f5e', sky: '#0ea5e9', emerald: '#10b981',
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+const toneOf = (value: unknown, fallback: BadgeTone): BadgeTone => (typeof value === 'string' && value in BADGE_COLORS ? (value as BadgeTone) : fallback)
+/** Month 0 is the previous December and 13 the next January: Date.UTC carries the year. */
+const daysInMonth = (year: number, month: number) => new Date(Date.UTC(year, month, 0)).getUTCDate()
+const dayOfMonth = (value: unknown) => (typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 31 ? value : null)
+
+/** The calendar date at `offsetMinutes` east of UTC. */
+export function calendarDate(nowMs: number, offsetMinutes: number): CalendarDate {
+  const d = new Date(nowMs + offsetMinutes * 60_000)
+  return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate() }
+}
+
+/** Where `date` falls in a schedule, or null outside it. */
+export function matchSchedule(rule: Record<string, unknown>, date: CalendarDate): { day: number; totalDays: number; startDay: number; endDay: number } | null {
+  const startDay = dayOfMonth(rule.startDay)
+  const endDay = dayOfMonth(rule.endDay)
+  if (startDay === null || endDay === null) return null
+  const ruleMonth = rule.month === undefined || rule.month === null ? null : rule.month
+  if (ruleMonth !== null && !(typeof ruleMonth === 'number' && Number.isInteger(ruleMonth) && ruleMonth >= 1 && ruleMonth <= 12)) return null
+
+  const wraps = startDay > endDay
+  const inFollowingMonth = wraps && date.day <= endDay
+  const startMonth = inFollowingMonth ? date.month - 1 : date.month
+  if (ruleMonth !== null && ruleMonth !== (startMonth || 12)) return null
+  const startLength = daysInMonth(date.year, startMonth)
+  if (startDay > startLength) return null
+
+  const lastDay = Math.min(endDay, wraps ? daysInMonth(date.year, startMonth + 1) : startLength)
+  // Both halves count from the first of the starting month, whatever today's month.
+  const position = inFollowingMonth ? startLength + date.day : date.day
+  const lastPosition = wraps ? startLength + lastDay : lastDay
+  if (position < startDay || position > lastPosition) return null
+  return { day: position - startDay + 1, totalDays: lastPosition - startDay + 1, startDay, endDay: lastDay }
+}
+
+function fillTemplate(template: string, values: Readonly<Record<string, number | undefined>>): string {
+  return template.replace(/\{(day|totalDays|startDay|endDay|dayOfMonth|month)\}/g, (whole, key: string) => {
+    const value = values[key]
+    return value === undefined ? whole : String(value)
+  })
+}
+
+/**
+ * The badge a manifest's `statusBadge` gives on `date`: the first schedule that
+ * covers it, else the default, else none. Claude Code has no preferred image
+ * mode, so `secondaryText` is never chosen over `text`.
+ */
+export function resolveStatusBadge(config: unknown, date: CalendarDate): PersonaBadge | null {
+  if (!isRecord(config)) return null
+  const fallback = isRecord(config.default) ? config.default : null
+  const defaultTone = toneOf(fallback?.tone, 'emerald')
+  const common = { dayOfMonth: date.day, month: date.month }
+  for (const rule of Array.isArray(config.schedules) ? config.schedules : []) {
+    if (!isRecord(rule) || typeof rule.text !== 'string' || !rule.text.trim()) continue
+    const matched = matchSchedule(rule, date)
+    if (matched) return { tone: toneOf(rule.tone, defaultTone), text: fillTemplate(rule.text.trim(), { ...common, ...matched }) }
+  }
+  if (fallback && typeof fallback.text === 'string' && fallback.text.trim()) {
+    return { tone: defaultTone, text: fillTemplate(fallback.text.trim(), common) }
+  }
+  return null
+}
+
+/** The badge's lead for the status line: the part before its first ` · `, a closing （…） dropped. */
+export function shortBadge(text: string): string {
+  const lead = text.split(/\s*·\s*/)[0] ?? ''
+  return lead.replace(/（[^（）]*）$/, '').trim() || lead.trim()
+}
+
+/** Text in a tone's colour for an SGR-capable status line; the line's width count skips the escapes. */
+export function tinted(text: string, tone: BadgeTone): string {
+  const hex = BADGE_COLORS[tone]
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16))
+  return `\x1b[38;2;${r};${g};${b}m${text}\x1b[39m`
 }

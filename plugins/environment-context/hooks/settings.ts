@@ -36,10 +36,12 @@ export const DEFAULT_SETTINGS: EnvSettings = {
   weatherProvider: 'auto',
   weatherRefreshMinutes: 30,
   injectTime: true,
-  injectTimezone: true,
+  // Off by default: the time already carries the offset, and the place and the
+  // device say more about the person than a reply usually needs.
+  injectTimezone: false,
   injectWeekday: true,
   injectWeather: true,
-  showLocation: true,
+  showLocation: false,
   showCondition: true,
   showTemperature: true,
   showFeelsLike: true,
@@ -47,7 +49,7 @@ export const DEFAULT_SETTINGS: EnvSettings = {
   showWind: true,
   injectBattery: true,
   showCharging: true,
-  injectDevice: true,
+  injectDevice: false,
   showDeviceName: true,
   showDeviceModel: true,
   showDevicePlatform: true,

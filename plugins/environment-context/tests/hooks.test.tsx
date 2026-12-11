@@ -55,14 +55,16 @@ test('a typed prompt carries the environment after it', async ($, on) => {
   expect(urls.some(u => u.startsWith('https://api.open-meteo.com/'))).toBe(true)
   const block = context?.[0] ?? ''
   expect(block).toContain('【现实环境信息】')
-  expect(block).toContain('地点：武汉 / 湖北 / 中国')
   expect(block).toContain('天气：小雨')
   expect(block).toContain('温度：18.2°C（体感：17°C）')
   expect(block).toContain('电量：77%')
   expect(block).toContain('充电状态：未充电')
-  expect(block).toContain('时区：UTC+08:00（China Standard Time）')
   expect(block).toContain('当前时间：2026年12月9日 17:00:00')
   expect(block).toContain('星期：星期三')
+  // Off by default: the time zone, the place and the device.
+  expect(block).not.toContain('时区')
+  expect(block).not.toContain('地点')
+  expect(block).not.toContain('设备信息')
 
   // The weather joins the status line after what the engine's own line holds.
   const ui = await $.ui.mount(STATUS_LINE)

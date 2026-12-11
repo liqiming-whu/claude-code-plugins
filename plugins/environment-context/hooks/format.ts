@@ -12,6 +12,8 @@ export type EnvironmentState = {
   weather: WeatherInfo | null
   /** When the weather was fetched (ms since epoch); 0 when never. */
   weatherFetchedAt: number
+  /** When `system` (and so the battery) was read (ms since epoch); 0 when never. */
+  systemFetchedAt: number
   /** The last weather or location refresh error; with an older weather kept, that weather is stale. */
   weatherError: string
 }
@@ -61,11 +63,30 @@ function formatStamp(ms: number, offsetMinutes: number): string {
   return `${t.year}-${pad(t.month)}-${pad(t.day)} ${pad(t.hour)}:${pad(t.minute)}`
 }
 
-/** Old weather is stale when its last refresh failed, or when it outlived three refresh periods. */
-export function isWeatherStale(state: EnvironmentState, settings: EnvSettings, nowMs: number): boolean {
-  if (!state.weather) return false
-  if (state.weatherError) return true
-  return nowMs - state.weatherFetchedAt > settings.weatherRefreshMinutes * 3 * 60_000
+const MINUTE = 60_000
+/** How far past its refresh period a weather reading may run: two background ticks. */
+export const WEATHER_GRACE_MS = 10 * MINUTE
+/** The battery is read every five minutes; three ticks without a reading and it has expired. */
+export const BATTERY_MAX_AGE_MS = 15 * MINUTE
+
+/** A reading's age against its limit; one from the future (a clock that jumped) is no better. */
+const isExpired = (readAt: number, maxAgeMs: number, nowMs: number) => {
+  const age = nowMs - readAt
+  return !(age >= -MINUTE && age < maxAgeMs)
+}
+
+/**
+ * As dsh-environment-context 0.7.0 rules: an expired reading is left out, never
+ * passed off as current; one kept after a failed refresh is stale, and says so.
+ */
+export function weatherFreshness(state: EnvironmentState, s: EnvSettings, nowMs: number): 'fresh' | 'stale' | 'expired' | null {
+  if (!state.weather) return null
+  if (isExpired(state.weatherFetchedAt, s.weatherRefreshMinutes * MINUTE + WEATHER_GRACE_MS, nowMs)) return 'expired'
+  return state.weatherError ? 'stale' : 'fresh'
+}
+
+export function isBatteryExpired(state: EnvironmentState, nowMs: number): boolean {
+  return Boolean(state.system?.battery) && isExpired(state.systemFetchedAt, BATTERY_MAX_AGE_MS, nowMs)
 }
 
 export function formatEnvironment(state: EnvironmentState, s: EnvSettings, nowMs: number): string {
@@ -83,8 +104,17 @@ export function formatEnvironment(state: EnvironmentState, s: EnvSettings, nowMs
   }
   if (s.injectWeekday) lines.push(field(zh, '星期', 'Weekday', formatWeekday(nowMs, offset, s.language)))
 
+  const notes: string[] = []
+  const stamp = (ms: number) => formatStamp(ms, offset)
+
   if (s.injectWeather) {
-    const w = state.weather
+    const freshness = weatherFreshness(state, s, nowMs)
+    const w = freshness === 'expired' ? null : state.weather
+    if (s.showCondition || s.showTemperature || s.showHumidity || s.showWind) {
+      const at = stamp(state.weatherFetchedAt)
+      if (freshness === 'stale') notes.push(zh ? `天气使用旧缓存（采集于 ${at}）` : `Weather is using stale cache (captured at ${at})`)
+      if (freshness === 'expired') notes.push(zh ? `天气数据已过期，未注入（采集于 ${at}）` : `Weather reading expired and was left out (captured at ${at})`)
+    }
     if (s.showLocation) lines.push(field(zh, '地点', 'Location', sanitizeInline(state.location?.label || unavailable)))
     if (s.showCondition) lines.push(field(zh, '天气', 'Weather', sanitizeInline(w?.condition || unavailable, 80)))
     if (s.showTemperature && finite(w?.temperature)) {
@@ -100,7 +130,12 @@ export function formatEnvironment(state: EnvironmentState, s: EnvSettings, nowMs
   }
 
   if (s.injectBattery) {
-    const b = state.system?.battery
+    const expired = isBatteryExpired(state, nowMs)
+    const b = expired ? null : state.system?.battery
+    if (expired) {
+      const at = stamp(state.systemFetchedAt)
+      notes.push(zh ? `电量数据已过期，未注入（采集于 ${at}）` : `Battery reading expired and was left out (captured at ${at})`)
+    }
     if (b) {
       lines.push(field(zh, '电量', 'Battery', `${Math.round(b.percentage)}%`))
       if (s.showCharging) lines.push(field(zh, '充电状态', 'Charging', b.charging ? (zh ? '充电中' : 'yes') : (zh ? '未充电' : 'no')))
@@ -119,10 +154,7 @@ export function formatEnvironment(state: EnvironmentState, s: EnvSettings, nowMs
     if (s.showDevicePlatform) lines.push(field(zh, '平台', 'Platform', platform))
   }
 
-  if (s.injectWeather && isWeatherStale(state, s, nowMs)) {
-    const at = formatStamp(state.weatherFetchedAt, offset)
-    lines.push(field(zh, '数据状态', 'Data status', zh ? `天气使用旧缓存（采集于 ${at}）` : `Weather is using stale cache (captured at ${at})`))
-  }
+  if (notes.length) lines.push(field(zh, '数据状态', 'Data status', notes.join(zh ? '；' : '; ')))
 
   return lines.join('\n')
 }
@@ -140,12 +172,13 @@ const ICONS: [RegExp, string][] = [
 /** One short line for the status bar: place, condition and temperature. */
 export function formatStatus(state: EnvironmentState, s: EnvSettings, nowMs: number): string | undefined {
   if (!s.enabled || !s.showStatus) return undefined
-  const w = state.weather
+  const freshness = weatherFreshness(state, s, nowMs)
+  const w = freshness === 'expired' ? null : state.weather
   const place = state.location?.city || s.city
   if (!s.injectWeather || !w) return `🌐 ${place} · ${s.language === 'zh' ? '天气暂不可用' : 'weather unavailable'}`
   const icon = ICONS.find(([re]) => re.test(w.condition))?.[1] ?? '🌡️'
   const temp = finite(w.temperature) ? ` ${num(Math.round(w.temperature * 10) / 10)}°C` : ''
-  const stale = isWeatherStale(state, s, nowMs) ? (s.language === 'zh' ? '（旧缓存）' : ' (stale)') : ''
+  const stale = freshness === 'stale' ? (s.language === 'zh' ? '（旧缓存）' : ' (stale)') : ''
   return `${icon} ${place} · ${w.condition}${temp}${stale}`
 }
 

@@ -78,6 +78,10 @@ claude --plugin-dir plugins/environment-context --plugin-dir plugins/persona-hub
 平台：Microsoft Windows 11
 ```
 
+上面是全部打开时的样子。**时区、地点和设备信息默认关闭**：时间本身已经按本机时区显示，而地点和设备往往比回答需要的更私人；要用时在 `/env` 面板里打开，或者用 `/env show 时区 on` 这类命令。
+
+读数过期时不会冒充当前值：天气超过刷新间隔 10 分钟仍未更新、或电量超过 15 分钟没有读到，就不再注入这一项，改为在末尾加一行“数据状态”说明（例如“天气数据已过期，未注入（采集于 …）”）；天气刷新失败但还没过期时，照常注入并注明“使用旧缓存”。
+
 直接输入 `/env` 会打开设置面板：`↑` `↓` 移动，`Enter` 切换开关或轮换取值（语言、天气源、刷新间隔），地点一栏直接输入城市名后回车保存，`Esc` 关闭。关掉“天气”“电量”“设备”这类大项时，它下面的细项会一起收起。面板底部会提示刚才的操作结果，例如“已刷新：☁️ 武汉 · 阴 2.7°C”。
 
 不方便打开面板的场合（例如 `claude -p`）以及习惯敲命令时，下面的文字命令都可以用：
@@ -115,12 +119,23 @@ claude --plugin-dir plugins/environment-context --plugin-dir plugins/persona-hub
 
 **生效时机**：人设写在系统提示里，而 Claude Code 在一个对话里会保持已发送的系统提示不变（否则整段缓存失效）。所以切换后要输入 `/clear` 开始新对话，或等到上下文压缩后才生效。切换后、生效前，状态栏会显示 `☕ 小克 → 🌙 苏晚（/clear 后生效）`。
 
+**状态徽标**：人设包的 `plugin.json` 可以声明 `statusBadge`，写法与 DSH 版 1.11.2 相同。`default` 是平时显示的一行；`schedules` 按每月的日期范围显示，可以用 `{day}`/`{totalDays}`/`{startDay}`/`{endDay}`/`{month}`/`{dayOfMonth}` 占位，`startDay > endDay` 表示跨到下个月，结束日超出月末时截到月末：
+
+```json
+"statusBadge": {
+  "default": { "tone": "sky", "text": "常态在线 · 适合喝口热茶慢慢写代码" },
+  "schedules": [{ "startDay": 5, "endDay": 11, "tone": "rose", "text": "休整第 {day}/{totalDays} 天（每月 {startDay}–{endDay} 日）· 少派重活" }]
+}
+```
+
+`/persona` 选择框顶部显示当前人设的完整徽标，每一行显示徽标的前半句；状态栏在人设名后面显示前半句，按 `tone`（`indigo`/`amber`/`rose`/`sky`/`emerald`）着色；`/persona list` 显示完整内容。日期按本机日历计算，跨日后发下一条消息时自动更新。和 DSH 版一样，徽标只给你看，不会注入给模型。
+
 ## 📊 状态栏
 
 两个插件都把自己的内容接在 Claude Code 状态栏（输入框下方那一行）的末尾，暗色文字、不带图标；如果你在设置里配置了自己的 `statusLine` 命令，它们会接在那条命令的输出后面：
 
 ```text
-☕ 小克  │  📊 5h 23% · 7d 41% · 上下文 18% · 缓存 97%  │  ☁️ 武汉 · 阴 2.7°C
+☕ 小克 · 红茶已备好  │  📊 5h 23% · 7d 41% · 上下文 18% · 缓存 97%  │  ☁️ 武汉 · 阴 2.7°C
 ```
 
 | 片段 | 含义 |
@@ -137,7 +152,7 @@ claude --plugin-dir plugins/environment-context --plugin-dir plugins/persona-hub
 
 ```text
 <name>-persona/
-├── plugin.json     # name / displayName / description / emoji（状态栏图标）/ suggestedPrompts
+├── plugin.json     # name / displayName / description / emoji（状态栏图标）/ statusBadge（状态徽标）/ suggestedPrompts
 ├── AGENTS.md       # 角色指令，也兼容 rules/AGENTS.md
 ├── logo.jpg        # 方形头像（留给后续面板）
 ├── realistic.jpg   # 主参考图
@@ -156,6 +171,7 @@ claude --plugin-dir plugins/environment-context --plugin-dir plugins/persona-hub
 | 跟随浏览器语言 | `/env lang` 设置，默认中文 |
 | 设置页（React 表单） | `/env` 设置面板、`/persona` 选择框，以及对应的文字命令 |
 | 人设控制台面板、左侧栏角色卡 | 暂未实现，后续加入侧边面板 |
+| 人设状态徽标（面板角色卡上） | 显示在 `/persona` 选择框、列表与状态栏 |
 | 会话统计 | 状态栏显示额度窗口、上下文占用与缓存命中率 |
 | 会话级人设绑定 | 全局人设设置；切换后新对话生效 |
 | 参考图模式切换、生图链路 | Claude Code 没有生图工具：注入时追加平台说明，生图条款按“没有可用生图工具”的分支执行；接入了生图类 MCP 工具时照常生效 |

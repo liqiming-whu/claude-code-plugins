@@ -3,6 +3,11 @@ import { describe, expect, test } from 'claude-code/testing'
 import {
   appendSegment,
   buildPersona,
+  calendarDate,
+  matchSchedule,
+  resolveStatusBadge,
+  shortBadge,
+  tinted,
   cacheHitPercent,
   displayWidth,
   formatQuota,
@@ -123,5 +128,54 @@ describe('status line', () => {
     expect(appendSegment('a', 'b')).toBe('a  │  b')
     expect(appendSegment('first\n小克', '缓存', 13)).toBe('first\n小克  │  缓存')
     expect(appendSegment('first\n小克', '缓存', 12)).toBe('first\n小克\n缓存')
+  })
+})
+
+describe('status badges', () => {
+  const date = (year: number, month: number, day: number) => ({ year, month, day })
+  const PERIOD = {
+    default: { tone: 'amber', text: '状态良好 · 今天 {month} 月 {dayOfMonth} 日' },
+    schedules: [{ startDay: 14, endDay: 20, tone: 'rose', text: '休整第 {day}/{totalDays} 天（每月 {startDay}–{endDay} 日）· 记得歇会儿' }],
+  }
+
+  test('a schedule inside one month, and the default outside it', () => {
+    expect(resolveStatusBadge(PERIOD, date(2026, 12, 16))).toEqual({ tone: 'rose', text: '休整第 3/7 天（每月 14–20 日）· 记得歇会儿' })
+    expect(resolveStatusBadge(PERIOD, date(2026, 12, 21))).toEqual({ tone: 'amber', text: '状态良好 · 今天 12 月 21 日' })
+  })
+
+  test('a range that runs into the next month counts across the year boundary', () => {
+    const rule = { startDay: 28, endDay: 3 }
+    expect(matchSchedule(rule, date(2026, 12, 30))).toEqual({ day: 3, totalDays: 7, startDay: 28, endDay: 3 })
+    expect(matchSchedule(rule, date(2027, 1, 2))).toEqual({ day: 6, totalDays: 7, startDay: 28, endDay: 3 })
+    expect(matchSchedule(rule, date(2027, 1, 4))).toBeNull()
+    // `month` names the month the range starts in.
+    expect(matchSchedule({ ...rule, month: 12 }, date(2027, 1, 2))).not.toBeNull()
+    expect(matchSchedule({ ...rule, month: 1 }, date(2027, 1, 2))).toBeNull()
+  })
+
+  test('an end past the month stops at its last day; a start it lacks skips it', () => {
+    expect(matchSchedule({ startDay: 27, endDay: 31 }, date(2026, 2, 28))).toEqual({ day: 2, totalDays: 2, startDay: 27, endDay: 28 })
+    expect(matchSchedule({ startDay: 27, endDay: 31 }, date(2028, 2, 29))).toEqual({ day: 3, totalDays: 3, startDay: 27, endDay: 29 })
+    expect(matchSchedule({ startDay: 30, endDay: 2 }, date(2026, 2, 28))).toBeNull()
+    expect(matchSchedule({ startDay: 30, endDay: 2 }, date(2026, 3, 1))).toBeNull()
+  })
+
+  test('nothing usable gives no badge; an unknown tone falls back', () => {
+    expect(resolveStatusBadge(undefined, date(2026, 1, 1))).toBeNull()
+    expect(resolveStatusBadge({ schedules: [{ startDay: 0, endDay: 3, text: 'x' }] }, date(2026, 1, 1))).toBeNull()
+    expect(resolveStatusBadge({ default: { tone: 'plaid', text: '在线' } }, date(2026, 1, 1))).toEqual({ tone: 'emerald', text: '在线' })
+  })
+
+  test('the status line takes the lead, tinted, and its width skips the colour', () => {
+    expect(shortBadge('休整第 3/7 天（每月 14–20 日）· 记得歇会儿')).toBe('休整第 3/7 天')
+    expect(shortBadge('常态在线 · 适合慢慢写代码')).toBe('常态在线')
+    expect(shortBadge('红茶已备好')).toBe('红茶已备好')
+    expect(tinted('在线', 'rose')).toBe('\x1b[38;2;244;63;94m在线\x1b[39m')
+    expect(displayWidth(tinted('在线', 'rose'))).toBe(4)
+  })
+
+  test('calendar dates follow the offset', () => {
+    expect(calendarDate(Date.UTC(2026, 11, 31, 17, 0), 480)).toEqual({ year: 2027, month: 1, day: 1 })
+    expect(calendarDate(Date.UTC(2026, 11, 31, 17, 0), 0)).toEqual({ year: 2026, month: 12, day: 31 })
   })
 })

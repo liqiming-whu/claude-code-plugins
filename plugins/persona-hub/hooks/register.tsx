@@ -2,13 +2,19 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import {
+  BADGE_COLORS,
   appendSegment,
   buildPersona,
   cacheHitPercent,
+  calendarDate,
   formatQuota,
   joinPath,
   matchPersona,
   renderPersonaPrompt,
+  resolveStatusBadge,
+  shortBadge,
+  tinted,
+  type PersonaBadge,
   type Persona,
   type PersonaManifest,
   type UsageLike,
@@ -136,10 +142,17 @@ async function personaPrompt($: $): Promise<{ id: string; text: string } | null>
 const label = (p: Persona | null | undefined) => (p ? `${p.emoji} ${p.shortName}` : '无人设')
 const isPending = (activeId: string) => threadPersona !== undefined && threadPersona !== activeId
 
+/** The badge a persona shows today, by this machine's calendar (the mod's clock is local). */
+function badgeOf(p: Persona | null | undefined, nowMs: number): PersonaBadge | null {
+  return p ? resolveStatusBadge(p.badgeConfig, calendarDate(nowMs, -new Date(nowMs).getTimezoneOffset())) : null
+}
+
 async function refreshStatus($: $): Promise<void> {
   const active = await activePersona($)
   const list = await discover($)
+  const badge = badgeOf(active, await $.clock.now())
   let text: string | null = active ? label(active) : null
+  if (active && badge) text = `${label(active)} · ${tinted(shortBadge(badge.text), badge.tone)}`
   if (isPending(active?.id ?? '')) text = `${label(list.find(p => p.id === threadPersona))} → ${label(active)}（/clear 后生效）`
   await update($, statusAtom, () => text)
 }
@@ -170,6 +183,7 @@ async function listText($: $): Promise<string> {
   const s = await readSettings($)
   const list = await discover($)
   const active = list.find(p => p.id === s.active) ?? null
+  const now = await $.clock.now()
   const lines: string[] = []
   if (s.active !== 'none' && !active) lines.push(`当前设置的人设“${s.active}”没有找到，暂不注入。`)
   else lines.push(`新对话使用：${active ? `${label(active)}（${active.id}）` : '无人设'}`)
@@ -178,6 +192,8 @@ async function listText($: $): Promise<string> {
   for (const p of list) {
     const mark = p.id === active?.id ? '●' : '○'
     lines.push(`  ${mark} ${p.emoji} ${p.shortName}  ${p.id}  ${p.source === 'builtin' ? '内置' : '外部'}${p.description ? `  ${p.description.slice(0, 40)}${p.description.length > 40 ? '…' : ''}` : ''}`)
+    const badge = badgeOf(p, now)
+    if (badge) lines.push(`      ${badge.text}`)
   }
   if (!list.length) lines.push('  （没有找到人设包）')
   lines.push(
@@ -223,9 +239,10 @@ export const register: Register = on => {
 
   // A prompt composed before the conversation's first request may still
   // change; the first message the person sends is what fixes it.
+  // Each one also redraws the status line, so a badge follows the date.
   on('prompt.submit', async ($, e, next) => {
-    if (!e.command && threadPersona === undefined) {
-      threadPersona = (await activePersona($))?.id ?? ''
+    if (!e.command) {
+      if (threadPersona === undefined) threadPersona = (await activePersona($))?.id ?? ''
       await refreshStatus($)
     }
     return next(e)
@@ -277,15 +294,24 @@ export const register: Register = on => {
     const s = await readSettings($)
     const list = await discover($)
     const current = s.active
+    const now = await $.clock.now()
     const rows = [
-      ...list.map(p => ({ id: p.id, title: `${p.emoji} ${p.shortName}`, note: `${p.source === 'builtin' ? '内置' : '外部'} · ${brief(p.description)}` })),
-      { id: 'none', title: '🚫 不使用人设', note: '恢复 Claude Code 默认风格' },
+      ...list.map(p => {
+        const badge = badgeOf(p, now)
+        const source = p.source === 'builtin' ? '内置' : '外部'
+        return { id: p.id, title: `${p.emoji} ${p.shortName}`, badge, note: badge ? source : `${source} · ${brief(p.description)}` }
+      }),
+      { id: 'none', title: '🚫 不使用人设', badge: null, note: '恢复 Claude Code 默认风格' },
     ]
+    // The chosen persona's badge in full above the list; each row carries its lead.
+    const chosen = list.find(p => p.id === current)
+    const chosenBadge = badgeOf(chosen, now)
     const footer = threadPersona !== undefined
       ? '↑↓ 选择 · Enter 确认 · Esc 取消 · 本对话已开始，切换后输入 /clear 生效'
       : '↑↓ 选择 · Enter 确认 · Esc 取消'
     return (
       <Box flexDirection="column">
+        {chosen && chosenBadge ? <Text color={BADGE_COLORS[chosenBadge.tone]}>{`${label(chosen)}：${chosenBadge.text}`}</Text> : null}
         {rows.map((row, i) => (
           <Button
             key={row.id}
@@ -296,6 +322,7 @@ export const register: Register = on => {
           >
             {row.id === current ? '● ' : '○ '}
             {row.title}
+            {row.badge ? <Text color={BADGE_COLORS[row.badge.tone]}>{`  ${shortBadge(row.badge.text)}`}</Text> : null}
             <Text dimColor>{`  ${row.note}`}</Text>
           </Button>
         ))}
@@ -311,7 +338,7 @@ export const register: Register = on => {
 
     if (!verb) {
       const list = await discover($)
-      const opened = await $.ui.open({ id: PICKER, title: '选择人设', focus: true, closeOnEscape: true, holdToasts: true, rows: list.length + 3 })
+      const opened = await $.ui.open({ id: PICKER, title: '选择人设', focus: true, closeOnEscape: true, holdToasts: true, rows: list.length + 4 })
       if (opened.isPlaced) return { text: '选择人设：↑↓ 移动，Enter 确认，Esc 取消。' }
       return { text: await listText($) }
     }

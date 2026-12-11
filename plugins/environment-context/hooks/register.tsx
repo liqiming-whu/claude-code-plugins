@@ -149,6 +149,7 @@ async function currentState($: $, s: EnvSettings): Promise<EnvironmentState> {
     weather: same?.weather ?? null,
     weatherFetchedAt: same?.weatherFetchedAt ?? 0,
     weatherError: same?.weatherError ?? '',
+    systemFetchedAt,
   }
 }
 
