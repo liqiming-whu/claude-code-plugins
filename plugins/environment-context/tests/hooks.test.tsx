@@ -131,3 +131,26 @@ test('where no pane can open, /env alone answers in text', async ($, on) => {
   const run = await $.command.run({ command: 'env', args: '', ...RUN })
   expect(run.text).toContain('状态：开启')
 })
+
+test('an expired weather is fetched again before the prompt goes, not left out', async ($, on) => {
+  const old = NOW - 3 * 60 * 60_000
+  mock.store(on, {
+    weather: {
+      key: 'zh|auto|武汉', locationKey: 'zh|武汉',
+      location: { label: '武汉 / 湖北 / 中国', city: '武汉', latitude: 30.58, longitude: 114.27, timeZone: 'Asia/Shanghai' },
+      weather: { condition: '晴', temperature: 30, feelsLike: 31, humidity: 40, windSpeed: 3, windDirection: '东', source: 'Open-Meteo', fallbackErrors: [] },
+      weatherFetchedAt: old, weatherError: '', lastAttemptAt: old,
+    },
+  })
+  mock.clock(on, { now: NOW })
+  world(on)
+  let context: readonly string[] | undefined
+  on('prompt.submit', (_, e) => {
+    context = e.context
+    return { text: e.text, context: e.context }
+  })
+  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
+  const block = context?.[0] ?? ''
+  expect(block).toContain('天气：小雨')
+  expect(block).not.toContain('数据状态')
+})

@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import { HELP, parseEnvCommand } from './commands'
-import { appendSegment, formatEnvironment, formatStatus, type EnvironmentState } from './format'
+import { WEATHER_GRACE_MS, appendSegment, formatEnvironment, formatStatus, type EnvironmentState } from './format'
 import { PANEL_TOGGLES, WEATHER_PROVIDERS, cycle, nextRefresh, normalizeSettings, sanitizeInline, type EnvSettings, type ToggleGroup } from './settings'
 import { POWERSHELL, SYSTEM_SCRIPT, encodePowerShell, parseSystemJson, type SystemInfo } from './system'
 import { fetchWeather, geocodeCity, safeError, type LocationInfo, type RequestJson, type WeatherInfo } from './weather'
@@ -216,7 +216,9 @@ async function ensureFresh($: $, s: EnvSettings): Promise<void> {
   if (s.injectWeather) {
     const cache = await readCache($)
     const same = cache?.key === weatherKey(s) ? cache : null
-    if (!same || (!same.weather && now - same.lastAttemptAt > 60_000)) jobs.push(refreshWeather($, s, false))
+    // Never read, or too old to inject: worth a short wait, at most one try a minute.
+    const isExpired = same?.weather && now - same.weatherFetchedAt >= s.weatherRefreshMinutes * 60_000 + WEATHER_GRACE_MS
+    if (!same || ((!same.weather || isExpired) && now - same.lastAttemptAt > 60_000)) jobs.push(refreshWeather($, s, false))
     else if (now - Math.max(same.weatherFetchedAt, same.lastAttemptAt) >= s.weatherRefreshMinutes * 60_000) void refreshWeather($, s, false)
   }
   if (jobs.length) await Promise.race([Promise.allSettled(jobs), $.clock.sleep(FIRST_FETCH_WAIT_MS)])
