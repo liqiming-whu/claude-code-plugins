@@ -133,14 +133,14 @@ describe('status line', () => {
 
 describe('status badges', () => {
   const date = (year: number, month: number, day: number) => ({ year, month, day })
-  const PERIOD = {
+  const MONTHLY = {
     default: { tone: 'amber', text: '状态良好 · 今天 {month} 月 {dayOfMonth} 日' },
     schedules: [{ startDay: 14, endDay: 20, tone: 'rose', text: '休整第 {day}/{totalDays} 天（每月 {startDay}–{endDay} 日）· 记得歇会儿' }],
   }
 
   test('a schedule inside one month, and the default outside it', () => {
-    expect(resolveStatusBadge(PERIOD, date(2026, 12, 16))).toEqual({ tone: 'rose', text: '休整第 3/7 天（每月 14–20 日）· 记得歇会儿' })
-    expect(resolveStatusBadge(PERIOD, date(2026, 12, 21))).toEqual({ tone: 'amber', text: '状态良好 · 今天 12 月 21 日' })
+    expect(resolveStatusBadge(MONTHLY, date(2026, 12, 16))).toEqual({ tone: 'rose', text: '休整第 3/7 天（每月 14–20 日）· 记得歇会儿' })
+    expect(resolveStatusBadge(MONTHLY, date(2026, 12, 21))).toEqual({ tone: 'amber', text: '状态良好 · 今天 12 月 21 日' })
   })
 
   test('a range that runs into the next month counts across the year boundary', () => {
