@@ -88,8 +88,10 @@ async function scanPackage($: $, dir: string, folderName: string, source: Person
   const images: Record<string, string> = {}
   for (const name of await listNames($, joinPath(dir, 'assets'))) if (IMAGE_RE.test(name)) images[name] = joinPath(dir, 'assets', name)
   for (const name of await listNames($, dir)) if (IMAGE_RE.test(name)) images[name] = joinPath(dir, name)
+  const avatarFiles: Record<string, string> = {}
+  for (const name of await listNames($, joinPath(dir, 'avatar'))) avatarFiles[name] = joinPath(dir, 'avatar', name)
 
-  return buildPersona({ id: folderName, manifest, source, dir, rulesPath, images })
+  return buildPersona({ id: folderName, manifest, source, dir, rulesPath, images, avatarFiles })
 }
 
 async function scanFolder($: $, root: string, source: Persona['source']): Promise<Persona[]> {

@@ -4,6 +4,7 @@ import {
   appendSegment,
   buildPersona,
   calendarDate,
+  cleanPrompts,
   matchSchedule,
   resolveStatusBadge,
   shortBadge,
@@ -177,5 +178,28 @@ describe('status badges', () => {
   test('calendar dates follow the offset', () => {
     expect(calendarDate(Date.UTC(2026, 11, 31, 17, 0), 480)).toEqual({ year: 2027, month: 1, day: 1 })
     expect(calendarDate(Date.UTC(2026, 11, 31, 17, 0), 0)).toEqual({ year: 2026, month: 12, day: 31 })
+  })
+})
+
+describe('panel data', () => {
+  test('suggested prompts are trimmed, capped at three and at 200 characters', () => {
+    expect(cleanPrompts([' 日安 ', 3, '', '第二句', '第三句', '第四句'])).toEqual(['日安', '第二句', '第三句'])
+    expect(cleanPrompts(['长'.repeat(250)])[0]).toHaveLength(200)
+    expect(cleanPrompts('不是数组')).toEqual([])
+  })
+  test('avatar files are found by role, and a missing one is null', () => {
+    const p = buildPersona({
+      id: 'suwan-persona', manifest: { suggestedPrompts: ['师姐好'] }, source: 'external',
+      dir: '/h/suwan-persona', rulesPath: '/h/suwan-persona/AGENTS.md', images: {},
+      avatarFiles: { 'realistic.ppm': '/h/suwan-persona/avatar/realistic.ppm', 'realistic.png': '/h/suwan-persona/avatar/realistic.png', 'secondary.ppm': '/h/suwan-persona/avatar/secondary.ppm' },
+    })
+    expect(p.avatar.realistic).toEqual({ ppm: '/h/suwan-persona/avatar/realistic.ppm', png: '/h/suwan-persona/avatar/realistic.png' })
+    expect(p.avatar.secondary).toEqual({ ppm: '/h/suwan-persona/avatar/secondary.ppm', png: null })
+    expect(p.suggestedPrompts).toEqual(['师姐好'])
+    expect(XIAOKE.avatar.realistic).toEqual({ ppm: null, png: null })
+  })
+  test('the second image keeps its DSH name', () => {
+    expect(XIAOKE.secondaryLabel).toBe('二次元')
+    expect(SHEN.secondaryLabel).toBe('第二形象')
   })
 })

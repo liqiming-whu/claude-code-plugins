@@ -3,6 +3,8 @@
 // reference images beside them or under assets/. Pure functions only; the
 // hooks module reads the files through `$.fs` and hands them here.
 
+import { secondaryLabelOf, type AvatarVariant } from './avatar'
+
 export type PersonaManifest = {
   name?: unknown
   displayName?: unknown
@@ -10,7 +12,12 @@ export type PersonaManifest = {
   emoji?: unknown
   /** dsh-persona-hub 1.11's dated status line: `{ default, schedules }`, read by resolveStatusBadge. */
   statusBadge?: unknown
+  /** Openers the panel offers to put in the input box. */
+  suggestedPrompts?: unknown
 }
+
+/** A reference image's avatar files under the package's avatar/ (scripts/make_avatars.py). */
+export type AvatarFiles = { ppm: string | null; png: string | null }
 
 export type Persona = {
   id: string
@@ -28,6 +35,11 @@ export type Persona = {
   images: Readonly<Record<string, string>>
   /** The manifest's `statusBadge`, as written; it is resolved for a date when shown. */
   badgeConfig: unknown
+  suggestedPrompts: readonly string[]
+  /** The avatar files of each reference image; null where the script has not made one. */
+  avatar: Readonly<Record<AvatarVariant, AvatarFiles>>
+  /** What the panel calls the second image ('' without one). */
+  secondaryLabel: string
 }
 
 const IMAGE_RE = /\.(?:png|jpe?g|webp|gif)$/i
@@ -52,6 +64,16 @@ export function pickImages(files: readonly string[]): { realistic: string | null
   return { realistic, secondary }
 }
 
+/** A manifest's suggested prompts: strings only, spaces collapsed, at most three of 200 characters. */
+export function cleanPrompts(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter((item): item is string => typeof item === 'string')
+    .map(item => item.replace(/\s+/g, ' ').trim().slice(0, 200))
+    .filter(Boolean)
+    .slice(0, 3)
+}
+
 export function buildPersona(input: {
   id: string
   manifest: PersonaManifest
@@ -60,10 +82,14 @@ export function buildPersona(input: {
   rulesPath: string
   /** Image file name → absolute path, from the package folder and its assets/. */
   images: Readonly<Record<string, string>>
+  /** File name → absolute path, from the package's avatar/ folder. */
+  avatarFiles?: Readonly<Record<string, string>>
 }): Persona {
   const id = text(input.manifest.name, 80) || input.id
   const displayName = text(input.manifest.displayName, 80) || id
   const picked = pickImages(Object.keys(input.images))
+  const files = input.avatarFiles ?? {}
+  const avatarOf = (variant: AvatarVariant): AvatarFiles => ({ ppm: files[`${variant}.ppm`] ?? null, png: files[`${variant}.png`] ?? null })
   return {
     id,
     displayName,
@@ -77,6 +103,9 @@ export function buildPersona(input: {
     secondaryPath: picked.secondary ? input.images[picked.secondary] ?? null : null,
     images: input.images,
     badgeConfig: input.manifest.statusBadge ?? null,
+    suggestedPrompts: cleanPrompts(input.manifest.suggestedPrompts),
+    avatar: { realistic: avatarOf('realistic'), secondary: avatarOf('secondary') },
+    secondaryLabel: secondaryLabelOf(picked.secondary),
   }
 }
 
