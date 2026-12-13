@@ -29,8 +29,17 @@ function world(on: On, urls: string[] = []) {
     const text = e.url.includes('geocoding') ? GEOCODE : FORECAST
     return { value: { status: 200, ok: true, headers: {}, text } }
   })
+  windowsHost(on)
+}
+
+/** PowerShell, a Windows machine, and the engine's status line. */
+function windowsHost(on: On) {
   on('process.run', () => ({ value: { exitCode: 0, stdout: POWERSHELL, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   on('session.machine', () => ({ value: { sysname: 'Windows_NT', release: '10.0', machine: 'x86_64', packageManagers: [], runtimes: [] } }))
+  statusLine(on)
+}
+
+function statusLine(on: On) {
   on('ui.render', { component: 'StatusLine' }, ($, e) => {
     const { Text } = $.ui.resolve(e)
     return <Text>{e.props.text ?? ''}</Text>
@@ -153,4 +162,97 @@ test('an expired weather is fetched again before the prompt goes, not left out',
   const block = context?.[0] ?? ''
   expect(block).toContain('天气：小雨')
   expect(block).not.toContain('数据状态')
+})
+
+const BEIJING = JSON.stringify({ results: [{ name: '北京', admin1: '北京', country: '中国', latitude: 39.9, longitude: 116.4, timezone: 'Asia/Shanghai' }] })
+const BEIJING_CLEAR = JSON.stringify({ current: { temperature_2m: 5, apparent_temperature: 2, relative_humidity_2m: 30, weather_code: 0, wind_speed_10m: 12, wind_direction_10m: 0 } })
+
+/**
+ * 武汉 and 北京 on a network the test holds: the first 武汉 lookup waits
+ * until `release()`, then answers (or fails with HTTP 500); the rest answer at once.
+ */
+function twoCities(on: On, firstWuhan: 'answers' | 'fails') {
+  const urls: string[] = []
+  let release!: () => void
+  let reached!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  const isHeld = new Promise<void>(resolve => { reached = resolve })
+  let wuhanLookups = 0
+  on('http.fetch', async (_, e) => {
+    const url = decodeURIComponent(e.url)
+    urls.push(url)
+    const reply = (text: string, status = 200) => ({ value: { status, ok: status === 200, headers: {}, text } })
+    if (url.includes('geocoding') && url.includes('武汉') && ++wuhanLookups === 1) {
+      reached()
+      await held
+      if (firstWuhan === 'fails') return reply('', 500)
+    }
+    if (url.includes('geocoding')) return reply(url.includes('北京') ? BEIJING : GEOCODE)
+    return reply(url.includes('latitude=39.9') ? BEIJING_CLEAR : FORECAST)
+  })
+  windowsHost(on)
+  const lookups = (city: string) => urls.filter(u => u.includes('geocoding') && u.includes(city)).length
+  return { release, isHeld, lookups }
+}
+
+function captureContext(on: On) {
+  const seen: { block: string } = { block: '' }
+  on('prompt.submit', (_, e) => {
+    seen.block = e.context?.[0] ?? ''
+    return { text: e.text, context: e.context }
+  })
+  return seen
+}
+
+test('a refresh that lands after the city changed leaves the new city\'s weather in place', async ($, on) => {
+  mock.store(on)
+  mock.clock(on, { now: NOW })
+  const net = twoCities(on, 'answers')
+  const seen = captureContext(on)
+
+  const slow = $.command.run({ command: 'env', args: 'test', ...RUN })
+  await net.isHeld
+  await $.command.run({ command: 'env', args: 'city 北京', ...RUN })
+  net.release()
+  await slow
+
+  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
+  expect(seen.block).toContain('天气：晴')
+  // 北京's reading was kept, so the prompt did not look it up again.
+  expect(net.lookups('北京')).toBe(1)
+})
+
+test('/env test leaves the status line on the city set when it ends', async ($, on) => {
+  mock.store(on)
+  mock.clock(on, { now: NOW })
+  const net = twoCities(on, 'answers')
+
+  const slow = $.command.run({ command: 'env', args: 'test', ...RUN })
+  await net.isHeld
+  await $.command.run({ command: 'env', args: 'city 北京', ...RUN })
+  net.release()
+  await slow
+
+  const ui = await $.ui.mount(STATUS_LINE)
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('main · opus  │  ☀️ 北京 · 晴 5°C')
+  await ui.unmount()
+})
+
+test('a refresh that fails late does not overwrite a newer reading', async ($, on) => {
+  mock.store(on)
+  mock.clock(on, { now: NOW })
+  const net = twoCities(on, 'fails')
+  const seen = captureContext(on)
+
+  // 武汉 → 北京 → 武汉: the second 武汉 refresh answers while the first still hangs.
+  const slow = $.command.run({ command: 'env', args: 'test', ...RUN })
+  await net.isHeld
+  await $.command.run({ command: 'env', args: 'city 北京', ...RUN })
+  await $.command.run({ command: 'env', args: 'city 武汉', ...RUN })
+  net.release()
+  await slow
+
+  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
+  expect(seen.block).toContain('天气：小雨')
+  expect(seen.block).not.toContain('数据状态')
 })

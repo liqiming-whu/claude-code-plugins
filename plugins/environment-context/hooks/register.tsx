@@ -108,27 +108,31 @@ function refreshWeather($: $, s: EnvSettings, force: boolean): Promise<void> {
   if (weatherInFlight?.key === key) return weatherInFlight.promise
   const promise = (async () => {
     const old = await readCache($)
-    const same = old?.key === key ? old : null
     const knownLocation = old?.locationKey === locationKey(s) ? old.location : null
     const startedAt = await $.clock.now()
     const fetch = requestJson($)
     let location = force ? null : knownLocation
-    let weather = same?.weather ?? null
-    let weatherFetchedAt = same?.weatherFetchedAt ?? 0
+    let fetched: WeatherInfo | null = null
     let weatherError = ''
     try {
       location ??= await geocodeCity(s.city, s.language, fetch)
-      weather = await fetchWeather(s.weatherProvider, location, s.language, fetch)
-      weatherFetchedAt = await $.clock.now()
+      fetched = await fetchWeather(s.weatherProvider, location, s.language, fetch)
     } catch (error) {
       weatherError = safeError(error)
     }
+    // The answer can land late. By then the settings may name another city, or
+    // another refresh (this session's or another one's) may have stored a newer
+    // reading: the cache holds one slot, so read it again before writing over it.
+    if (weatherKey(await readSettings($)) !== key) return
+    const latest = await readCache($)
+    const same = latest?.key === key ? latest : null
+    if (!fetched && same && same.weatherFetchedAt >= startedAt) return
     const next: WeatherCache = {
       key,
       locationKey: locationKey(s),
       location: location ?? knownLocation,
-      weather,
-      weatherFetchedAt,
+      weather: fetched ?? same?.weather ?? null,
+      weatherFetchedAt: fetched ? await $.clock.now() : (same?.weatherFetchedAt ?? 0),
       weatherError,
       lastAttemptAt: startedAt,
     }
@@ -334,6 +338,8 @@ export const register: Register = on => {
       // A fresh process has read nothing yet: wait briefly, as a prompt does.
       await ensureFresh($, s)
     }
+    // Another change may have landed while the network answered: report what is set now.
+    s = await readSettings($)
     const state = await currentState($, s)
     const now = await $.clock.now()
     await setStatus($, formatStatus(state, s, now))
