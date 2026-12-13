@@ -1,5 +1,6 @@
 import { expect, test } from 'claude-code/testing'
-import { openPanel, PANEL, PNG, ppmBase64, RUN, setup } from './support'
+import { fillRefusalText } from '../hooks/panel'
+import { COMPOSE, openPanel, PANEL, PNG, ppmBase64, RUN, setup } from './support'
 
 test('/persona panel opens the console pane', async ($, on) => {
   setup(on)
@@ -72,5 +73,123 @@ test('a narrow dock never draws the avatar wider than its body; a wide one sets 
   await ui.unmount()
   ui = await $.ui.mount({ ...PANEL, props: { ...PANEL.props, bodyColumns: 80 } })
   expect((await ui.find({ type: 'Raster', key: 'avatar' }))?.props).toMatchObject({ columns: 32 })
+  await ui.unmount()
+})
+
+const FOCUS = { component: 'Pane', requestId: 'persona-panel', plugin: 'persona-hub', origin: { kind: 'person' } } as const
+
+test('moving the focus previews another persona without touching the setting', async ($, on) => {
+  setup(on)
+  on('ui.focus', { plugin: '*' }, () => ({}))
+  await openPanel($, on)
+  const ui = await $.ui.mount(PANEL)
+  await $.ui.focus({ ...FOCUS, element: 'persona:suwan-persona' })
+  expect(await ui.find({ type: 'Text', text: '🌙 苏晚 (示例师姐)' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '○ 预览中（未启用）' })).toBeDefined()
+  // 建议提问跟着预览走：示例里的苏晚没有建议提问。
+  expect(await ui.find({ type: 'Button', key: 'prompt:0' })).toBeUndefined()
+  expect((await $.command.run({ command: 'persona', args: 'list', ...RUN })).text).toContain('新对话使用：☕ 小克')
+  await ui.unmount()
+})
+
+test('pressing a row switches, keeps the panel open, and the card says when it applies', async ($, on) => {
+  setup(on)
+  const closed: string[] = []
+  on('ui.close', (_, e) => { closed.push(e.id); return { value: undefined } })
+  on('prompt.submit', (_, e) => ({ text: e.text, context: e.context }))
+  await openPanel($, on)
+  const ui = await $.ui.mount(PANEL)
+  await ui.press({ key: 'persona:suwan-persona' })
+  expect(await ui.find({ type: 'Text', text: '● 使用中' })).toBeDefined()
+  expect((await ui.find({ type: 'Button', key: 'persona:suwan-persona' }))?.text).toMatch(/^● 🌙 苏晚  使用中/)
+  await $.prompt.submit({ text: '师姐好', wait: false, origin: { kind: 'composer' } })
+  await ui.press({ key: 'persona:xiaoke-persona' })
+  expect(await ui.find({ type: 'Text', text: '已选定 · /clear 后生效' })).toBeDefined()
+  expect((await ui.find({ type: 'Button', key: 'persona:xiaoke-persona' }))?.text).toMatch(/^● ☕ 小克  \/clear 后生效/)
+  expect(closed).toEqual([])
+  await ui.unmount()
+})
+
+test('a suggested prompt fills the input box and closes the panel', async ($, on) => {
+  setup(on)
+  const filled: string[] = []
+  const closed: string[] = []
+  on('prompt.fill', (_, e) => { filled.push(e.text); return { isFilled: true } })
+  on('ui.close', (_, e) => { closed.push(e.id); return { value: undefined } })
+  await openPanel($, on)
+  const ui = await $.ui.mount(PANEL)
+  await ui.press({ key: 'prompt:0' })
+  expect(filled).toEqual(['日安小克，今天我们准备攻克哪座高山？'])
+  expect(closed).toEqual(['persona-panel'])
+  await ui.unmount()
+})
+
+test('a refused fill keeps the panel open and says why', async ($, on) => {
+  setup(on)
+  const toasts: string[] = []
+  const closed: string[] = []
+  on('prompt.fill', () => ({ isFilled: false, refusal: 'dialog' as const }))
+  on('ui.close', (_, e) => { closed.push(e.id); return { value: undefined } })
+  on('ui.toast', (_, e) => { toasts.push(e.text ?? ''); return { value: undefined } })
+  await openPanel($, on)
+  const ui = await $.ui.mount(PANEL)
+  await ui.press({ key: 'prompt:1' })
+  expect(closed).toEqual([])
+  expect(toasts).toEqual(['输入框暂时不能填入（可能有对话框挡着），稍后再试。'])
+  await ui.unmount()
+})
+
+test('a refused fill says why, and where no box exists it does not ask for a retry', () => {
+  expect(fillRefusalText('no_composer')).toBe('这里的输入框不能由插件填入，请照着面板上的提问直接输入。')
+  expect(fillRefusalText('dialog')).toBe('输入框暂时不能填入（可能有对话框挡着），稍后再试。')
+  expect(fillRefusalText(undefined)).toBe('输入框暂时不能填入（可能有对话框挡着），稍后再试。')
+})
+
+test('the toggle swaps to the second image', async ($, on) => {
+  setup(on)
+  await openPanel($, on)
+  const ui = await $.ui.mount(PANEL)
+  await ui.press({ key: 'avatar:toggle' })
+  expect((await ui.find({ type: 'Raster', key: 'avatar' }))?.props).toMatchObject({ columns: 4, rows: 1 })
+  expect((await ui.find({ type: 'Button', key: 'avatar:toggle' }))?.text).toBe('写实  [二次元]')
+  await ui.unmount()
+})
+
+test('the no-persona row shows the default style without avatar or prompts', async ($, on) => {
+  setup(on)
+  on('ui.focus', { plugin: '*' }, () => ({}))
+  await openPanel($, on)
+  const ui = await $.ui.mount(PANEL)
+  await $.ui.focus({ ...FOCUS, element: 'persona:none' })
+  expect(await ui.find({ type: 'Text', text: '🚫 不使用人设' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '恢复 Claude Code 默认风格' })).toBeDefined()
+  expect(await ui.find({ key: 'avatar' })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', key: 'prompt:0' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('the open panel follows a switch made by command and a new measure', async ($, on) => {
+  setup(on)
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+  await openPanel($, on)
+  const ui = await $.ui.mount(PANEL)
+  await $.command.run({ command: 'persona', args: '苏晚', ...RUN })
+  expect(await ui.find({ type: 'Text', text: '🌙 苏晚 (示例师姐)' })).toBeDefined()
+  await $.session.measure({ context: { window: 200_000, tokens: 100_000, percent: 50 }, rateLimits: [{ kind: 'five_hour', percentUsed: 23 }], changed: ['context', 'rateLimits'] })
+  expect(await ui.find({ type: 'Text', text: '上下文 █████░░░░░ 50%（100k / 200k）' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '额度   5h 23%' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('previewing and toggling leave the system prompt alone', async ($, on) => {
+  setup(on)
+  on('ui.focus', { plugin: '*' }, () => ({}))
+  on('prompt.compose', () => ({ sections: [] }))
+  await openPanel($, on)
+  const before = await $.prompt.compose(COMPOSE)
+  const ui = await $.ui.mount(PANEL)
+  await ui.press({ key: 'avatar:toggle' })
+  await $.ui.focus({ ...FOCUS, element: 'persona:suwan-persona' })
+  expect(await $.prompt.compose(COMPOSE)).toEqual(before)
   await ui.unmount()
 })

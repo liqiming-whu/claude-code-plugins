@@ -13,7 +13,7 @@ import {
   type AvatarVariant,
   type Pixels,
 } from './avatar'
-import { drawPanel, type PanelActions, type PanelAvatar, type PanelRow, type PanelView } from './panel'
+import { drawPanel, fillRefusalText, type PanelActions, type PanelAvatar, type PanelRow, type PanelView } from './panel'
 import {
   BADGE_COLORS,
   appendSegment,
@@ -228,6 +228,20 @@ async function choose($: $, id: string): Promise<void> {
   const target = await switchTo($, id)
   await $.ui.close({ id: PICKER })
   $.ui.toast(switchMessage(target))
+}
+
+/** A row pressed in the panel: the setting switches and the card follows; the set persona again changes nothing. */
+async function pickInPanel($: $, id: string): Promise<void> {
+  if (id === (await readSettings($)).active) return
+  await switchTo($, id)
+  await update($, previewAtom, () => id)
+}
+
+/** A suggested prompt: into the input box, and the panel closes; refused, the panel stays and says why. */
+async function fillPrompt($: $, text: string): Promise<void> {
+  const filled = await $.prompt.fill({ text })
+  if (filled.isFilled) await $.ui.close({ id: PANEL })
+  else $.ui.toast(fillRefusalText(filled.refusal))
 }
 
 /** `/persona panel`: the console, its preview following the set persona and its avatar on the main image. */
@@ -450,8 +464,22 @@ export const register: Register = on => {
 
   // `/persona panel`: the console, drawn from a view register.tsx gathers.
   on('ui.render', { component: 'Pane', requestId: PANEL }, async ($, e) => {
-    const actions: PanelActions = { pick: () => {}, prompt: () => {}, toggle: () => {} }
+    const actions: PanelActions = {
+      pick: id => pickInPanel($, id),
+      prompt: text => fillPrompt($, text),
+      toggle: () => update($, variantAtom, v => (v === 'realistic' ? 'secondary' : 'realistic')),
+    }
     return drawPanel($, e, await buildPanelView($, e), actions)
+  })
+
+  // The ring moving through the gallery previews the row it lands on; the setting stays.
+  on('ui.focus', { requestId: PANEL }, async ($, e, next) => {
+    const moved = await next(e)
+    if (!moved.deny && e.element?.startsWith('persona:')) {
+      const id = e.element.slice('persona:'.length)
+      await update($, previewAtom, () => id)
+    }
+    return moved
   })
 
   // `/persona` with no arguments: a dialog to walk with the arrows, as /model has.

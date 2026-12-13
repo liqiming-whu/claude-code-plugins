@@ -32,6 +32,13 @@ export type PanelActions = { pick: (id: string) => void; prompt: (text: string) 
 const FOOTER = '↑↓ 移动 · Enter 选择 · 1–9 切换 · a–c 填入提问 · v 换形象 · Esc 关闭'
 const PROMPT_KEYS = ['a', 'b', 'c']
 
+/** What a refused fill tells the person: only where no box exists is a retry no use. */
+export function fillRefusalText(refusal: string | undefined): string {
+  return refusal === 'no_composer'
+    ? '这里的输入框不能由插件填入，请照着面板上的提问直接输入。'
+    : '输入框暂时不能填入（可能有对话框挡着），稍后再试。'
+}
+
 function statusColor(status: string): string | undefined {
   if (status.startsWith('●')) return BADGE_COLORS.emerald
   if (status.startsWith('已选定')) return BADGE_COLORS.amber
