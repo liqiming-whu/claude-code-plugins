@@ -1,6 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
+import { AVATAR_MODES, type AvatarMode } from './avatar'
 import {
   BADGE_COLORS,
   appendSegment,
@@ -8,6 +9,8 @@ import {
   cacheHitPercent,
   calendarDate,
   formatQuota,
+  formatStatsLines,
+  usageOf,
   joinPath,
   matchPersona,
   renderPersonaPrompt,
@@ -29,15 +32,22 @@ type Settings = {
   externalDir: string
   /** Whether the status line shows the usage segment. */
   showQuota: boolean
+  /** How the panel draws an avatar: by the surface (auto), as pixels, or as a picture. */
+  avatarMode: AvatarMode
 }
 
-const DEFAULTS: Settings = { active: 'xiaoke-persona', externalDir: '', showQuota: true }
+const DEFAULTS: Settings = { active: 'xiaoke-persona', externalDir: '', showQuota: true, avatarMode: 'auto' }
 const SECTION_ID = 'persona-hub:persona'
 const PICKER = 'persona-picker'
+const PANEL = 'persona-panel'
 const IMAGE_RE = /\.(?:png|jpe?g|webp|gif)$/i
 
 const statusAtom = atom({ plugin: 'persona-hub', key: 'status' } as const, null)
 const quotaAtom = atom({ plugin: 'persona-hub', key: 'quota' } as const, null)
+const previewAtom = atom({ plugin: 'persona-hub', key: 'preview' } as const, null)
+const variantAtom = atom({ plugin: 'persona-hub', key: 'variant' } as const, 'realistic')
+const statsAtom = atom({ plugin: 'persona-hub', key: 'stats' } as const, null)
+const revisionAtom = atom({ plugin: 'persona-hub', key: 'revision' } as const, 0)
 
 let catalog: Persona[] | null = null
 let rendered: { id: string; text: string } | null = null
@@ -56,6 +66,7 @@ async function readSettings($: $): Promise<Settings> {
     active: typeof raw?.active === 'string' && raw.active.trim() ? raw.active.trim() : DEFAULTS.active,
     externalDir: typeof raw?.externalDir === 'string' ? raw.externalDir.trim() : DEFAULTS.externalDir,
     showQuota: typeof raw?.showQuota === 'boolean' ? raw.showQuota : DEFAULTS.showQuota,
+    avatarMode: AVATAR_MODES.includes(raw?.avatarMode as AvatarMode) ? (raw?.avatarMode as AvatarMode) : DEFAULTS.avatarMode,
   }
 }
 
@@ -157,12 +168,37 @@ async function refreshStatus($: $): Promise<void> {
   if (active && badge) text = `${label(active)} · ${tinted(shortBadge(badge.text), badge.tone)}`
   if (isPending(active?.id ?? '')) text = `${label(list.find(p => p.id === threadPersona))} → ${label(active)}（/clear 后生效）`
   await update($, statusAtom, () => text)
+  await update($, revisionAtom, n => n + 1)
 }
 
 async function refreshQuota($: $): Promise<void> {
   const s = await readSettings($)
   const text = s.showQuota ? formatQuota(lastUsage, lastCacheHit) : null
   await update($, quotaAtom, () => text)
+  await refreshStats($)
+}
+
+/** The panel's figures follow every reading, whether the status line shows them or not. */
+async function refreshStats($: $): Promise<void> {
+  const stats = { usage: lastUsage, cacheHit: lastCacheHit }
+  await update($, statsAtom, () => stats)
+}
+
+/** The panel's session lines: the model and turn count read now, the usage as last measured. */
+async function sessionFigures($: $): Promise<string[]> {
+  const model = await $.session.model().catch(() => null)
+  const turns = await $.session.turns().catch(() => null)
+  const now = await $.clock.now()
+  return formatStatsLines({ model, turns, usage: lastUsage, cacheHit: lastCacheHit }, now, -new Date(now).getTimezoneOffset())
+}
+
+/** Sets the persona new conversations use; the status line and an open panel follow. */
+async function switchTo($: $, id: string): Promise<Persona | null> {
+  const s = await readSettings($)
+  await $.store.set('settings', { ...s, active: id })
+  rendered = null
+  await refreshStatus($)
+  return (await discover($)).find(p => p.id === id) ?? null
 }
 
 function switchMessage(target: Persona | null): string {
@@ -173,12 +209,18 @@ function switchMessage(target: Persona | null): string {
 
 /** A pick in the picker: store it, close the dialog, say when it applies. */
 async function choose($: $, id: string): Promise<void> {
-  const s = await readSettings($)
-  await $.store.set('settings', { ...s, active: id })
-  rendered = null
-  await refreshStatus($)
+  const target = await switchTo($, id)
   await $.ui.close({ id: PICKER })
-  $.ui.toast(switchMessage((await discover($)).find(p => p.id === id) ?? null))
+  $.ui.toast(switchMessage(target))
+}
+
+/** `/persona panel`: the console, its preview following the set persona and its avatar on the main image. */
+async function showPanel($: $): Promise<string> {
+  await update($, previewAtom, () => null)
+  await update($, variantAtom, () => 'realistic' as const)
+  const opened = await $.ui.open({ id: PANEL, title: '人设控制台', focus: true, closeOnEscape: true, columns: 60, rows: 32 })
+  if (opened.isPlaced) return '人设控制台：↑↓ 移动，Enter 选择，Esc 关闭。'
+  return `${await listText($)}\n\n${(await sessionFigures($)).join('\n')}`
 }
 
 async function listText($: $): Promise<string> {
@@ -202,7 +244,7 @@ async function listText($: $): Promise<string> {
     '',
     `外部人设目录：${(await externalDirOf($, s)) || '（未知）'}`,
     '用法：/persona 打开选择框 · /persona <名字> 切换 · /persona off 停用 · /persona list 列表 · /persona preview 预览注入内容',
-    '　　　/persona reload 重新扫描 · /persona dir [路径] 外部目录 · /persona quota on|off 状态栏额度',
+    '　　　/persona reload 重新扫描 · /persona dir [路径] 外部目录 · /persona quota on|off 状态栏额度 · /persona panel 控制台 · /persona avatar auto|pixel|image 头像',
   )
   return lines.join('\n')
 }
@@ -222,8 +264,7 @@ export const register: Register = on => {
       argumentHint: '[名字|off|list|preview|reload|quota on|off|dir <路径>]',
     })
     await refreshStatus($)
-    const usage = await $.session.usage()
-    lastUsage = { context: usage.context, rateLimits: usage.rateLimits, ...(usage.cost ? { cost: usage.cost } : {}) }
+    lastUsage = usageOf(await $.session.usage())
     await refreshQuota($)
     return started
   })
@@ -268,7 +309,7 @@ export const register: Register = on => {
 
   // Usage figures are pushed after each turn and whenever a rate-limit window moves a point.
   on('session.measure', async ($, e, next) => {
-    lastUsage = { context: e.context, rateLimits: e.rateLimits, ...(e.cost ? { cost: e.cost } : {}) }
+    lastUsage = usageOf(e)
     await refreshQuota($)
     return next(e)
   })
@@ -370,6 +411,18 @@ export const register: Register = on => {
       return { text: `状态栏额度：${flag === 'on' || flag === '开' ? '开启' : '关闭'}。` }
     }
 
+    if (verb === 'panel' || verb === '面板') return { text: await showPanel($) }
+
+    if (verb === 'avatar' || verb === '头像') {
+      const mode = arg.toLowerCase() as AvatarMode
+      if (!AVATAR_MODES.includes(mode)) {
+        return { text: `头像显示方式：${s.avatarMode}（auto 自动判断 · pixel 像素画 · image 真实图片）。用 /persona avatar auto|pixel|image 修改。` }
+      }
+      await $.store.set('settings', { ...s, avatarMode: mode })
+      await update($, revisionAtom, n => n + 1)
+      return { text: `头像显示方式已设为 ${mode}。` }
+    }
+
     if (verb === 'preview' || verb === '预览') {
       const prompt = await personaPrompt($)
       return { text: prompt ? `注入系统提示的人设段（${prompt.text.length} 字）：\n\n${prompt.text}` : '当前没有激活的人设，不注入任何内容。' }
@@ -383,9 +436,7 @@ export const register: Register = on => {
       target = found
     }
 
-    await $.store.set('settings', { ...s, active: target?.id ?? 'none' })
-    rendered = null
-    await refreshStatus($)
+    await switchTo($, target?.id ?? 'none')
     return { text: switchMessage(target) }
   })
 }

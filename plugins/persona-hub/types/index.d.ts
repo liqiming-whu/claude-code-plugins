@@ -19,6 +19,14 @@ declare module 'claude-code' {
       status: PersonaHubStatus
       /** The usage segment: rate-limit windows, context fill and cache hits. */
       quota: PersonaHubStatus
+      /** The persona the panel's card shows; null follows the one set. */
+      preview: string | null
+      /** The reference image the panel's avatar shows. */
+      variant: PersonaHubAvatarVariant
+      /** The panel's session figures. */
+      stats: PersonaHubStats | null
+      /** Bumped whenever the set persona or the conversation's persona changes, so the panel redraws. */
+      revision: number
     }
   }
 }
