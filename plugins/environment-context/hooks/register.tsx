@@ -4,7 +4,7 @@ import type { EngineInterface, Register } from 'claude-code'
 import { HELP, parseEnvCommand } from './commands'
 import { WEATHER_GRACE_MS, appendSegment, formatEnvironment, formatStatus, type EnvironmentState } from './format'
 import { PANEL_TOGGLES, WEATHER_PROVIDERS, cycle, nextRefresh, normalizeSettings, sanitizeInline, type EnvSettings, type ToggleGroup } from './settings'
-import { POWERSHELL, SYSTEM_SCRIPT, encodePowerShell, parseSystemJson, type SystemInfo } from './system'
+import { PMSET, POWERSHELL, SCUTIL, SYSCTL, SYSTEM_SCRIPT, encodePowerShell, parsePmset, parseSystemJson, type SystemInfo } from './system'
 import { fetchWeather, geocodeCity, safeError, type LocationInfo, type RequestJson, type WeatherInfo } from './weather'
 
 type $ = EngineInterface
@@ -70,12 +70,37 @@ function requestJson($: $): RequestJson {
   }
 }
 
+/** A host tool's output; a non-zero exit rejects with what it said on stderr. */
+async function runTool($: $, argv: string[]): Promise<string> {
+  const ran = await $.process.run(argv, { timeoutMs: 10_000 })
+  if (ran.exitCode !== 0) throw new Error(ran.stderr.trim().slice(0, 240) || `${argv[0]} exit ${ran.exitCode}`)
+  return ran.stdout
+}
+
 function refreshSystem($: $): Promise<void> {
   systemInFlight ??= (async () => {
     try {
       const machine = await $.session.machine()
-      if (!/windows|mingw|msys|cygwin/i.test(machine.sysname)) {
-        // Off Windows there is no CIM: keep what the engine knows, no battery.
+      if (/darwin/i.test(machine.sysname)) {
+        const [battery, name, model] = await Promise.allSettled([
+          runTool($, [PMSET, '-g', 'batt']),
+          runTool($, [SCUTIL, '--get', 'ComputerName']),
+          runTool($, [SYSCTL, '-n', 'hw.model']),
+        ])
+        const out = (r: PromiseSettledResult<string>) => (r.status === 'fulfilled' ? r.value : '')
+        system = {
+          device: {
+            name: sanitizeInline(out(name), 80),
+            model: sanitizeInline(out(model), 80) || machine.machine,
+            platform: `${machine.sysname} ${machine.release}`.trim(),
+          },
+          battery: battery.status === 'fulfilled' ? parsePmset(battery.value) : null,
+          timeZoneName: '',
+          utcOffsetMinutes: -new Date(await $.clock.now()).getTimezoneOffset(),
+        }
+        if (battery.status === 'rejected') throw battery.reason
+      } else if (!/windows|mingw|msys|cygwin/i.test(machine.sysname)) {
+        // Off Windows and macOS: keep what the engine knows, no battery.
         system = {
           device: { name: '', model: machine.machine, platform: `${machine.sysname} ${machine.release}`.trim() },
           battery: null,

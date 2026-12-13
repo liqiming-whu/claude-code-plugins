@@ -3,7 +3,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import { parseEnvCommand } from '../hooks/commands'
 import { BATTERY_MAX_AGE_MS, WEATHER_GRACE_MS, appendSegment, displayWidth, formatEnvironment, formatLocalTime, formatStatus, formatUtcOffset, type EnvironmentState } from '../hooks/format'
 import { DEFAULT_SETTINGS, cycle, nextRefresh, normalizeSettings } from '../hooks/settings'
-import { encodePowerShell, isCharging, parseSystemJson } from '../hooks/system'
+import { encodePowerShell, isCharging, parsePmset, parseSystemJson } from '../hooks/system'
 import { degreesToDirection, wttrCondition } from '../hooks/weather'
 
 // 2026-08-19 09:36:49 UTC, a Wednesday: 17:36:49 at UTC+8.
@@ -175,6 +175,21 @@ describe('system and weather helpers', () => {
     expect(parseSystemJson('{"name":"PC","battery":null,"utcOffsetMinutes":0}').battery).toBeNull()
     expect(isCharging(2)).toBe(true)
     expect(isCharging(1)).toBe(false)
+  })
+
+  test('reads the internal battery from pmset on macOS; plugged in reads as charging', () => {
+    const cases: [string, ReturnType<typeof parsePmset>][] = [
+      ["Now drawing from 'AC Power'\n -InternalBattery-0 (id=4653155)\t85%; charging; 0:45 remaining present: true\n", { percentage: 85, charging: true }],
+      ["Now drawing from 'Battery Power'\n -InternalBattery-0 (id=4653155)\t72%; discharging; 4:12 remaining present: true\n", { percentage: 72, charging: false }],
+      ["Now drawing from 'AC Power'\n -InternalBattery-0 (id=4653155)\t100%; charged; 0:00 remaining present: true\n", { percentage: 100, charging: true }],
+      // Optimized charging holds the battery at 80% while plugged in.
+      ["Now drawing from 'AC Power'\n -InternalBattery-0 (id=4653155)\t80%; AC attached; not charging present: true\n", { percentage: 80, charging: true }],
+      // A desktop Mac has no battery; a UPS is not the machine's battery.
+      ["Now drawing from 'AC Power'\n", null],
+      ["Now drawing from 'UPS Power'\n -CP1500PFCLCD (id=1234)\t100%; charged; 0:00 remaining present: true\n", null],
+      ['', null],
+    ]
+    for (const [text, battery] of cases) expect(parsePmset(text)).toEqual(battery)
   })
 
   test('wind direction and wttr conditions', () => {

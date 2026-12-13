@@ -1,6 +1,7 @@
 // Device, battery and time zone from the host. DSH read the device through
 // Windows CIM and the battery through the browser's Battery Status API; with
-// no browser here, one PowerShell call reads all three from CIM and .NET.
+// no browser here, one PowerShell call reads all three from CIM and .NET on
+// Windows, and pmset, scutil and sysctl read the battery and device on macOS.
 import { sanitizeInline } from './settings'
 
 export type SystemInfo = {
@@ -54,6 +55,24 @@ export function encodePowerShell(script: string): string {
  */
 export function isCharging(status: unknown): boolean {
   return [2, 3, 6, 7, 8, 9].includes(Number(status))
+}
+
+/** macOS tools, by absolute path: `process.run` takes no shell and no PATH lookup is assumed. */
+export const PMSET = '/usr/bin/pmset'
+export const SCUTIL = '/usr/sbin/scutil'
+export const SYSCTL = '/usr/sbin/sysctl'
+
+/**
+ * `pmset -g batt` on macOS. Only the `InternalBattery` line counts: a UPS is
+ * not the machine's battery, and a desktop Mac lists none (null). Plugged in
+ * reads as charging, as on Windows, held at 80% by optimized charging included.
+ */
+export function parsePmset(text: string): SystemInfo['battery'] {
+  const line = text.split('\n').find(row => row.includes('InternalBattery'))
+  const percent = line?.match(/(\d{1,3})%/)
+  if (!line || !percent) return null
+  const pluggedIn = /drawing from 'AC Power'/i.test(text) || /;\s*(charging|charged|finishing charge|AC attached)\b/i.test(line)
+  return { percentage: Math.min(100, Number(percent[1])), charging: pluggedIn }
 }
 
 export function parseSystemJson(text: string): SystemInfo {

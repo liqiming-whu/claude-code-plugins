@@ -23,13 +23,13 @@ const DIALOG = {
 } as const
 
 /** The world beneath the plugin: Open-Meteo, PowerShell, a Windows machine, and the engine's status line. */
-function world(on: On, urls: string[] = []) {
+function world(on: On, urls: string[] = [], host: (on: On) => void = windowsHost) {
   on('http.fetch', (_, e) => {
     urls.push(e.url)
     const text = e.url.includes('geocoding') ? GEOCODE : FORECAST
     return { value: { status: 200, ok: true, headers: {}, text } }
   })
-  windowsHost(on)
+  host(on)
 }
 
 /** PowerShell, a Windows machine, and the engine's status line. */
@@ -255,4 +255,54 @@ test('a refresh that fails late does not overwrite a newer reading', async ($, o
   await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
   expect(seen.block).toContain('天气：小雨')
   expect(seen.block).not.toContain('数据状态')
+})
+
+const PMSET = "Now drawing from 'AC Power'\n -InternalBattery-0 (id=4653155)\t85%; charging; 0:45 remaining present: true\n"
+
+/** A Mac: pmset, scutil and sysctl answer by name; `pmset` may exit with an error instead. */
+function macHost(pmset: 'answers' | 'fails', commands: string[][] = []) {
+  return (on: On) => {
+    on('process.run', (_, e) => {
+      commands.push([...e.argv])
+      const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+      const tool = e.argv[0] ?? ''
+      if (tool.endsWith('/pmset')) {
+        return pmset === 'answers'
+          ? ok(PMSET)
+          : { value: { exitCode: 1, stdout: '', stderr: 'pmset: IOPSCopyPowerSourcesInfo failed', isStdoutTruncated: false, isStderrTruncated: false } }
+      }
+      if (tool.endsWith('/scutil')) return ok("Ke's MacBook Air\n")
+      if (tool.endsWith('/sysctl')) return ok('Mac15,12\n')
+      return { value: { exitCode: 127, stdout: '', stderr: `${tool}: not found`, isStdoutTruncated: false, isStderrTruncated: false } }
+    })
+    on('session.machine', () => ({ value: { sysname: 'Darwin', release: '24.1.0', machine: 'arm64', packageManagers: [], runtimes: [] } }))
+    statusLine(on)
+  }
+}
+
+test('on macOS the battery and the device come from pmset, scutil and sysctl', async ($, on) => {
+  mock.store(on, { settings: { injectDevice: true } })
+  mock.clock(on, { now: NOW })
+  const commands: string[][] = []
+  world(on, [], macHost('answers', commands))
+  const seen = captureContext(on)
+
+  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
+  expect(seen.block).toContain('电量：85%')
+  expect(seen.block).toContain('充电状态：充电中')
+  expect(seen.block).toContain("设备名称：Ke's MacBook Air")
+  expect(seen.block).toContain('设备型号：Mac15,12')
+  expect(commands).toContainEqual(['/usr/bin/pmset', '-g', 'batt'])
+})
+
+test('on macOS a pmset that fails leaves the battery out and says why', async ($, on) => {
+  mock.store(on)
+  mock.clock(on, { now: NOW })
+  world(on, [], macHost('fails'))
+  const seen = captureContext(on)
+
+  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
+  expect(seen.block).toContain('电量：暂不可用')
+  const status = await $.command.run({ command: 'env', args: 'status', ...RUN })
+  expect(status.text).toContain('系统信息读取失败：pmset: IOPSCopyPowerSourcesInfo failed')
 })
