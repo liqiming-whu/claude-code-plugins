@@ -1119,3 +1119,80 @@ git commit -m "docs(persona-hub): the persona panel and avatar script; 0.2.0"
   - 统计数字和状态栏一致。
 
   记录用户的反馈。推送两个仓库之前，都要先得到用户的同意。
+
+---
+
+### Task 9: 选择框里的控制台入口
+
+规格见 §11。
+
+**Files:**
+- Modify: `plugins/persona-hub/hooks/register.tsx`：选择框的 `ui.render`、打开选择框时请求的行数、`command.register` 的 `argumentHint`
+- Modify: `README.md`、`plugins/persona-hub/README.md`
+- Test: `plugins/persona-hub/tests/hooks.test.tsx`
+
+**Interfaces:**
+- Consumes: Task 5 的 `showPanel($)`、`PICKER`、`PANEL`。
+- Produces: 选择框里 key 为 `open:panel` 的按钮（key 带冒号，不会和人设 id 重名）。
+
+- [ ] **Step 1: 写失败的测试**
+
+  - 现有的 `'/persona alone opens a picker; …'`：按钮数从 3 改为 4。
+  - 新增：
+
+```ts
+test('the picker’s last row opens the console in its place', async ($, on) => {
+  setup(on)
+  const opened: string[] = []
+  const closed: string[] = []
+  on('ui.open', (_, e) => { opened.push(e.id); return { value: { isPlaced: true } } })
+  on('ui.close', (_, e) => { closed.push(e.id); return { value: undefined } })
+  await $.command.run({ command: 'persona', args: '', ...RUN })
+  const ui = await $.ui.mount(PICKER)
+  const entry = await ui.find({ type: 'Button', key: 'open:panel' })
+  expect(entry?.text).toBe('📋 打开人设控制台')
+  expect(entry?.props).toMatchObject({ hotkey: 'p' })
+  expect(await ui.find({ type: 'Text', text: /P 控制台/ })).toBeDefined()
+  await ui.press({ key: 'open:panel' })
+  await ui.unmount()
+  expect(closed).toEqual(['persona-picker'])
+  expect(opened).toEqual(['persona-picker', 'persona-panel'])
+})
+
+test('the slash menu’s hint names the panel and the avatar mode', async ($, on) => {
+  setup(on)
+  const hints: (string | undefined)[] = []
+  on('command.register', (_, e) => { hints.push(e.argumentHint); return { value: { command: e.name } } })
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200_000 }, rateLimits: [] } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('ui.status', () => ({ value: undefined }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  expect(hints[0]).toContain('panel')
+  expect(hints[0]).toContain('avatar')
+})
+```
+
+- [ ] **Step 2: 确认测试失败**
+
+  运行：`claude plugin test plugins/persona-hub`
+  预期：上面三个测试失败（按钮数、入口按钮、参数提示），其余通过。
+
+- [ ] **Step 3: 实现**
+
+  - 选择框：人设行和“不使用人设”之后加 `<Button key="open:panel" plain hotkey="p">📋 打开人设控制台</Button>`，按下时调用模块顶层的 `panelFromPicker($)`：先 `$.ui.close({ id: PICKER })`，再 `showPanel($)`。
+  - 选择框页脚两种写法都加上 ` · P 控制台`（放在 `Enter 确认` 之后）。
+  - 打开选择框时请求的 `rows` 从 `list.length + 4` 改为 `list.length + 5`。
+  - `argumentHint` 改为 `'[名字|panel|off|list|avatar|preview|reload|quota on|off|dir <路径>]'`。
+  - 根目录 README：选择框那段说明最后两项是“不使用人设”和“📋 打开人设控制台”（也可以按 `P`）；“人设控制台面板”一节开头加上“也可以在 `/persona` 选择框里按 `P` 打开”。persona-hub 的 README 同样补一句。
+
+- [ ] **Step 4: 确认测试通过**
+
+  运行：`claude plugin test plugins/persona-hub && node <tsc> -p plugins/persona-hub --noEmit && claude plugin validate plugins/persona-hub`
+  预期：`0 fail`；tsc 没有输出；validate 通过。
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add plugins/persona-hub/hooks/register.tsx plugins/persona-hub/tests/hooks.test.tsx README.md plugins/persona-hub/README.md
+git commit -m "feat(persona-hub): open the console from the /persona picker"
+```
