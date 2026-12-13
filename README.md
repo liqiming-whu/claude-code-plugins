@@ -2,7 +2,7 @@
 
 # ✨ Claude Code Plugins
 
-**个人定制的 Claude Code 插件合集：环境上下文、人设控制台（后续加入侧边面板）**
+**个人定制的 Claude Code 插件合集：环境上下文、人设控制台与控制台面板**
 
 [![Platform](https://img.shields.io/badge/Platform-Claude%20Code-D97757?style=flat-square)](#)
 [![Personas](https://img.shields.io/badge/Built--in%20Persona-XiaoKe-EC4899?style=flat-square)](#)
@@ -16,7 +16,7 @@
 | 目录 | 插件 | 命令 | 作用 |
 | :--- | :--- | :--- | :--- |
 | [`plugins/environment-context`](./plugins/environment-context) | **环境上下文** | `/env` | 每条消息后附加当前时间、时区、星期、天气、电量与设备信息；`/env` 打开设置面板，状态栏显示天气 |
-| [`plugins/persona-hub`](./plugins/persona-hub) | **人设控制台** | `/persona` | 把人设写入系统提示，`/persona` 上下选择切换；状态栏显示当前人设、额度、上下文与缓存命中。内置 **小克**，并自动扫描 `~/.claude/personas/` 下的外部人设 |
+| [`plugins/persona-hub`](./plugins/persona-hub) | **人设控制台** | `/persona` | 把人设写入系统提示，`/persona` 上下选择切换；`/persona panel` 控制台面板显示头像、人设画廊与会话统计；状态栏显示当前人设、额度、上下文与缓存命中。内置 **小克**，并自动扫描 `~/.claude/personas/` 下的外部人设 |
 
 两个插件互相独立，可以单独安装。依赖日期的人设设定（例如纪念日）需要模型看到真实日期，建议两个一起装。
 
@@ -116,6 +116,8 @@ claude --plugin-dir plugins/environment-context --plugin-dir plugins/persona-hub
 | `/persona reload` | 重新扫描人设目录 |
 | `/persona dir <路径>` | 设置外部人设目录，不带参数恢复默认的 `~/.claude/personas` |
 | `/persona quota on` / `off` | 显示或隐藏状态栏里的额度段 |
+| `/persona panel` | 打开人设控制台面板（无法打开时列出可用人设和会话统计） |
+| `/persona avatar auto` / `pixel` / `image` | 面板头像的显示方式：自动判断、像素头像或真实图片；不带参数时显示当前方式 |
 
 **生效时机**：人设写在系统提示里，而 Claude Code 在一个对话里会保持已发送的系统提示不变（否则整段缓存失效）。所以切换后要输入 `/clear` 开始新对话，或等到上下文压缩后才生效。切换后、生效前，状态栏会显示 `☕ 小克 → 🌙 苏晚（/clear 后生效）`。
 
@@ -129,6 +131,26 @@ claude --plugin-dir plugins/environment-context --plugin-dir plugins/persona-hub
 ```
 
 `/persona` 选择框顶部显示当前人设的完整徽标，每一行显示徽标的前半句；状态栏在人设名后面显示前半句，按 `tone`（`indigo`/`amber`/`rose`/`sky`/`emerald`）着色；`/persona list` 显示完整内容。日期按本机日历计算，跨日后发下一条消息时自动更新。和 DSH 版一样，徽标只给你看，不会注入给模型。
+
+### 人设控制台面板
+
+输入 `/persona panel`（或 `/persona 面板`）打开控制台面板，需要时打开，`Esc` 关闭。面板里有：
+
+- **人设卡片**：头像、名字、状态（`● 使用中`、`已选定 · /clear 后生效` 或 `○ 预览中（未启用）`）、徽标和简介。有第二张参考图的人设，按 `v` 在写实形象和第二形象之间切换。
+- **建议提问**：人设包 `plugin.json` 里 `suggestedPrompts` 的前 3 条。按 `a`–`c` 把提问填进输入框，面板随之关闭；不会自动发送。
+- **人设画廊**：`↑` `↓` 移动时卡片跟着预览，设定不变；`Enter` 或数字键 `1`–`9` 切换，面板保持打开。最后一行是“不使用人设”。
+- **会话统计**：模型与轮数、上下文占用、缓存命中率与预热状态、额度窗口与重置时间（使用 API Key 时显示估算费用）。
+
+在全屏布局下、终端不少于 110 列时，面板停靠在对话右侧；其他情况下显示在输入框上方。
+
+**头像**：kitty 0.28 及以上、Ghostty、iTerm2 3.5 及以上和桌面版显示真实图片；其他终端（例如 Windows Terminal）显示用半块字符 `▀` 画的像素头像。`/persona avatar auto|pixel|image` 可以指定方式，默认 `auto` 按终端自动判断。头像文件要先用仓库里的脚本生成（需要 Pillow）：
+
+```bash
+pip install pillow
+python scripts/make_avatars.py <人设文件夹>...
+```
+
+脚本为每个人设文件夹生成 `avatar/realistic.ppm`、`avatar/realistic.png`，有第二张参考图时再生成 `avatar/secondary.ppm`、`avatar/secondary.png`，已有的直接覆盖。没有头像文件的人设，面板上显示占位文字。
 
 ## 📊 状态栏
 
@@ -154,9 +176,10 @@ claude --plugin-dir plugins/environment-context --plugin-dir plugins/persona-hub
 <name>-persona/
 ├── plugin.json     # name / displayName / description / emoji（状态栏图标）/ statusBadge（状态徽标）/ suggestedPrompts
 ├── AGENTS.md       # 角色指令，也兼容 rules/AGENTS.md
-├── logo.jpg        # 方形头像（留给后续面板）
+├── logo.jpg        # 方形头像（DSH 版使用，面板不用）
 ├── realistic.jpg   # 主参考图
-└── secondary.jpg   # 第二参考图（或 anime.jpg），图片也可以放在 assets/ 下
+├── secondary.jpg   # 第二参考图（或 anime.jpg），图片也可以放在 assets/ 下
+└── avatar/         # 面板头像，由 scripts/make_avatars.py 生成
 ```
 
 `AGENTS.md` 用 `{{REALISTIC_IMAGE_PATH}}`、`{{SECONDARY_IMAGE_PATH}}` 引用参考图，注入时替换成本机绝对路径。DSH 版或 Antigravity 版的人设包也可以直接放进来：注入时会把“DSH 人设控制台”“DSH 全局系统指令”“image-generator”等平台用语换成 Claude Code 的说法，并修正写死的 `assets/` 路径。
@@ -170,9 +193,9 @@ claude --plugin-dir plugins/environment-context --plugin-dir plugins/persona-hub
 | 浏览器 Battery API | PowerShell 读取 `Win32_Battery`（台式机显示“暂不可用”） |
 | 跟随浏览器语言 | `/env lang` 设置，默认中文 |
 | 设置页（React 表单） | `/env` 设置面板、`/persona` 选择框，以及对应的文字命令 |
-| 人设控制台面板、左侧栏角色卡 | 暂未实现，后续加入侧边面板 |
-| 人设状态徽标（面板角色卡上） | 显示在 `/persona` 选择框、列表与状态栏 |
-| 会话统计 | 状态栏显示额度窗口、上下文占用与缓存命中率 |
+| 右侧栏面板、左侧栏角色卡 | `/persona panel` 面板（终端里是像素头像） |
+| 人设状态徽标（面板角色卡上） | 显示在 `/persona` 选择框、`/persona panel` 面板、列表与状态栏 |
+| 会话统计 | 状态栏显示额度窗口、上下文占用与缓存命中率；`/persona panel` 面板里另有模型、轮数与重置时间 |
 | 会话级人设绑定 | 全局人设设置；切换后新对话生效 |
 | 参考图模式切换、生图链路 | Claude Code 没有生图工具：注入时追加平台说明，生图条款按“没有可用生图工具”的分支执行；接入了生图类 MCP 工具时照常生效 |
 | 兜底时间注入（`persona-hub-time`） | 不需要：时间由环境上下文提供，Claude Code 本身也会提供日期 |
@@ -185,6 +208,7 @@ claude plugin validate plugins/environment-context
 claude plugin test plugins/environment-context
 claude plugin validate plugins/persona-hub
 claude plugin test plugins/persona-hub
+python scripts/make_avatars.py --self-test
 ```
 
 测试覆盖格式化输出、命令解析、PowerShell 编码，以及通过真实插件钩子的端到端流程：环境信息附加到消息后、人设段写入系统提示、外部人设扫描与平台用语转换。网络、PowerShell 与文件系统在测试中用桩替代。
