@@ -190,7 +190,7 @@ python scripts/make_avatars.py <人设文件夹>...
 | :--- | :--- |
 | 环境快照作为运行时上下文追加在输入末尾 | 作为附加上下文跟在每条用户消息之后，同样不改动系统提示 |
 | 浏览器定位 + 反向地址解析 | 只支持手动城市（终端里没有浏览器） |
-| 浏览器 Battery API | PowerShell 读取 `Win32_Battery`（台式机显示“暂不可用”） |
+| 浏览器 Battery API | Windows 用 PowerShell 读取 `Win32_Battery`，macOS 用 `pmset -g batt`（台式机显示“暂不可用”；Linux 暂不读取电量） |
 | 跟随浏览器语言 | `/env lang` 设置，默认中文 |
 | 设置页（React 表单） | `/env` 设置面板、`/persona` 选择框，以及对应的文字命令 |
 | 右侧栏面板、左侧栏角色卡 | `/persona panel` 面板（终端里是像素头像） |
@@ -211,7 +211,7 @@ claude plugin test plugins/persona-hub
 python scripts/make_avatars.py --self-test
 ```
 
-测试覆盖格式化输出、命令解析、PowerShell 编码，以及通过真实插件钩子的端到端流程：环境信息附加到消息后、人设段写入系统提示、外部人设扫描与平台用语转换。网络、PowerShell 与文件系统在测试中用桩替代。
+测试覆盖格式化输出、命令解析、PowerShell 编码与 `pmset` 解析，以及通过真实插件钩子的端到端流程：环境信息附加到消息后、先后返回的天气刷新不互相覆盖、人设段写入系统提示、外部人设扫描与平台用语转换。网络、PowerShell、macOS 命令与文件系统在测试中用桩替代。
 
 ## 📜 许可与图片来源
 

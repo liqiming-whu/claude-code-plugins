@@ -21,7 +21,7 @@ type WeatherCache = {
   lastAttemptAt: number
 }
 
-const USER_AGENT = 'claude-code-environment-context/0.1.0'
+const USER_AGENT = 'claude-code-environment-context/0.2.0'
 const TICK_MS = 5 * 60_000
 const SYSTEM_TTL_MS = 5 * 60_000
 const FIRST_FETCH_WAIT_MS = 8_000
