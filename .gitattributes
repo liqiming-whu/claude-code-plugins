@@ -1,0 +1,4 @@
+# Avatar and reference images are bytes, never text: no line-ending conversion.
+*.ppm binary
+*.png binary
+*.jpg binary
