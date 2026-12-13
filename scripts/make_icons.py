@@ -140,6 +140,18 @@ def self_test() -> None:
         near = sum(1 for i in range(0, len(px), 4) if px[i + 3] > 0 and abs(px[i] - r0) + abs(px[i + 1] - g0) + abs(px[i + 2] - b0) < 60)
         assert near < SIDE * SIDE // 1000, (name, near)
     assert ICONS['environment-context']().tobytes() != ICONS['persona-hub']().tobytes()
+    # Only no argument writes the icons: --help or a typo must not rewrite committed files.
+    assert command([]) == 'write'
+    assert command(['--self-test']) == 'self-test'
+    for other in (['--help'], ['-h'], ['--selftest'], ['--self-test', 'extra']):
+        assert command(other) == 'usage', other
+
+
+def command(argv: list[str]) -> str:
+    """'write' with no argument, 'self-test' for --self-test alone, 'usage' for anything else."""
+    if not argv:
+        return 'write'
+    return 'self-test' if argv == ['--self-test'] else 'usage'
 
 
 def main() -> int:
@@ -151,7 +163,11 @@ def main() -> int:
 
 if __name__ == '__main__':
     sys.stdout.reconfigure(errors='backslashreplace')
-    if sys.argv[1:] == ['--self-test']:
+    what = command(sys.argv[1:])
+    if what == 'self-test':
         self_test()
         sys.exit(0)
+    if what == 'usage':
+        print(__doc__)
+        sys.exit(2)
     sys.exit(main())
