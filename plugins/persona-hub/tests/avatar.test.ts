@@ -62,9 +62,12 @@ describe('pixel avatar', () => {
 
 describe('picture', () => {
   test('a PNG header gives its size', () => {
-    const header = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 1, 0, 0, 0, 1, 0x80])
+    const header = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 1, 0, 0, 0, 1, 0x80, 8, 2, 0, 0, 0, 0xcd, 0xa0, 0x2b, 0xe9])
     expect(pngSize(header)).toEqual({ width: 256, height: 384 })
     expect(pngSize(ascii('GIF89a'))).toBeNull()
+  })
+  test('a PNG cut off inside its IHDR chunk is not a PNG the engine will draw', () => {
+    expect(pngSize(Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 1, 0, 0, 0, 1, 0x80]))).toBeNull()
   })
   test('the picture box follows the cell shape', () => {
     expect(imageBox({ width: 256, height: 384 }, 40)).toEqual({ columns: 32, rows: 24 })

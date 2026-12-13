@@ -156,11 +156,16 @@ export function pixelAvatar(src: Pixels, maxColumns: number): { columns: number;
 
 // ---- Picture ---------------------------------------------------------------
 
-/** A PNG's size from its IHDR chunk, or null when the bytes are not a PNG. */
+/**
+ * A PNG's size from its IHDR chunk, or null when the bytes are not a PNG the
+ * engine will draw: it refuses a whole tree whose PNG lacks a whole IHDR chunk
+ * (13 bytes of data and a CRC) after the signature.
+ */
 export function pngSize(bytes: Uint8Array): { width: number; height: number } | null {
-  if (bytes.length < 24 || PNG_SIGNATURE.some((b, i) => bytes[i] !== b)) return null
-  if (String.fromCharCode(bytes[12]!, bytes[13]!, bytes[14]!, bytes[15]!) !== 'IHDR') return null
+  if (bytes.length < 33 || PNG_SIGNATURE.some((b, i) => bytes[i] !== b)) return null
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  if (view.getUint32(8) !== 13) return null
+  if (String.fromCharCode(bytes[12]!, bytes[13]!, bytes[14]!, bytes[15]!) !== 'IHDR') return null
   const width = view.getUint32(16)
   const height = view.getUint32(20)
   return width > 0 && height > 0 ? { width, height } : null

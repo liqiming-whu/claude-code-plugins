@@ -1,7 +1,19 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, Register, RenderInput } from 'claude-code'
 
-import { AVATAR_MODES, type AvatarMode } from './avatar'
+import {
+  AVATAR_MODES,
+  avatarModeFor,
+  decodeBase64,
+  imageBox,
+  parsePpm,
+  pixelAvatar,
+  pngSize,
+  type AvatarMode,
+  type AvatarVariant,
+  type Pixels,
+} from './avatar'
+import { drawPanel, type PanelActions, type PanelAvatar, type PanelRow, type PanelView } from './panel'
 import {
   BADGE_COLORS,
   appendSegment,
@@ -59,6 +71,10 @@ let rendered: { id: string; text: string } | null = null
 let threadPersona: string | undefined
 let lastUsage: UsageLike | null = null
 let lastCacheHit: number | null = null
+/** Avatar files by path, read once: parsed pixels (PPM), base64 (PNG), or null for one unusable. */
+const avatarCache = new Map<string, Pixels | string | null>()
+/** The variables that say whether this terminal draws pictures, read once a session. */
+let terminalEnvCache: Record<string, string | undefined> | null = null
 
 async function readSettings($: $): Promise<Settings> {
   const raw = (await $.store.get('settings')) as Partial<Settings> | undefined
@@ -249,6 +265,105 @@ async function listText($: $): Promise<string> {
   return lines.join('\n')
 }
 
+// ---- The panel -------------------------------------------------------------
+
+const NONE_ID = 'none'
+/** Past this the PNG would crowd the 2 MiB a drawing's pictures share. */
+const MAX_PNG_BASE64 = 2_000_000
+/** A PNG's signature and whole IHDR chunk, 33 bytes, in base64: all pngSize reads. */
+const PNG_HEADER_BASE64 = 44
+
+/** The size of a PNG held as base64, read from its header alone. */
+function pngSizeOf(base64: string): { width: number; height: number } | null {
+  return pngSize(decodeBase64(base64.slice(0, PNG_HEADER_BASE64)))
+}
+
+/** TERMINAL_ENV_KEYS, each named literally: the engine lists the variables a module reads. */
+async function terminalEnv($: $): Promise<Record<string, string | undefined>> {
+  terminalEnvCache ??= {
+    TERM: await $.env.get('TERM'),
+    TERM_PROGRAM: await $.env.get('TERM_PROGRAM'),
+    KITTY_WINDOW_ID: await $.env.get('KITTY_WINDOW_ID'),
+    LC_TERMINAL: await $.env.get('LC_TERMINAL'),
+    TMUX: await $.env.get('TMUX'),
+  }
+  return terminalEnvCache
+}
+
+/** An avatar file, read once: a PPM's pixels or a PNG's base64; null when missing or unusable. */
+async function readAvatarFile($: $, path: string, kind: 'ppm' | 'png'): Promise<Pixels | string | null> {
+  if (avatarCache.has(path)) return avatarCache.get(path) ?? null
+  let value: Pixels | string | null = null
+  try {
+    const { base64 } = await $.fs.read(path, { as: 'bytes' })
+    if (kind === 'ppm') value = parsePpm(decodeBase64(base64))
+    else if (base64.length <= MAX_PNG_BASE64 && pngSizeOf(base64)) value = base64
+  } catch {
+    value = null
+  }
+  avatarCache.set(path, value)
+  return value
+}
+
+async function avatarFor($: $, p: Persona, variant: AvatarVariant, surface: string, maxColumns: number): Promise<PanelAvatar> {
+  const s = await readSettings($)
+  const placeholder: PanelAvatar = { kind: 'placeholder', text: `${p.emoji} 没有可用的头像文件，可运行 scripts/make_avatars.py 生成` }
+  const files = p.avatar[variant]
+  if (avatarModeFor(surface, s.avatarMode, await terminalEnv($)) === 'pixel') {
+    const pixels = files.ppm ? await readAvatarFile($, files.ppm, 'ppm') : null
+    return pixels && typeof pixels !== 'string' ? { kind: 'raster', ...pixelAvatar(pixels, maxColumns) } : placeholder
+  }
+  const png = files.png ? await readAvatarFile($, files.png, 'png') : null
+  const size = typeof png === 'string' ? pngSizeOf(png) : null
+  if (typeof png !== 'string' || !size) return placeholder
+  const cell = await read($, { plugin: 'engine', key: 'cellPixels' })
+  return { kind: 'image', png, ...imageBox(size, maxColumns, cell ?? undefined), alt: `${p.displayName} 的头像` }
+}
+
+/** Everything the panel shows, from the settings, the catalog and the panel's own state. */
+async function buildPanelView($: $, e: RenderInput<'Pane'>): Promise<PanelView> {
+  const s = await readSettings($)
+  const list = await discover($)
+  const previewId = await read($, previewAtom)
+  const variant = await read($, variantAtom)
+  // Read to be drawn again when they change: the figures, and a switch made anywhere.
+  await read($, statsAtom)
+  await read($, revisionAtom)
+  const now = await $.clock.now()
+
+  const setId = list.some(p => p.id === s.active) ? s.active : NONE_ID
+  const shownId = previewId !== null && (previewId === NONE_ID || list.some(p => p.id === previewId)) ? previewId : setId
+  const shown = list.find(p => p.id === shownId) ?? null
+  const pendingFor = (id: string) => isPending(id === NONE_ID ? '' : id)
+  const status = shownId !== setId ? '○ 预览中（未启用）' : pendingFor(setId) ? '已选定 · /clear 后生效' : '● 使用中'
+  const suffixFor = (id: string) => (id !== setId ? '' : pendingFor(id) ? '  /clear 后生效' : '  使用中')
+  const rows: PanelRow[] = [
+    ...list.map(p => ({ id: p.id, label: `${p.emoji} ${p.shortName}`, suffix: suffixFor(p.id), badge: badgeOf(p, now), isSet: p.id === setId })),
+    { id: NONE_ID, label: '🚫 不使用人设', suffix: suffixFor(NONE_ID), badge: null, isSet: setId === NONE_ID },
+  ]
+  const wide = e.props.bodyColumns >= 60
+  const maxColumns = wide ? Math.min(32, Math.floor(e.props.bodyColumns * 0.4)) : e.props.bodyColumns - 2
+  const stats = await sessionFigures($)
+
+  if (!shown) {
+    return { title: '🚫 不使用人设', status, badge: null, description: '恢复 Claude Code 默认风格', avatar: null, toggle: null, prompts: [], rows, stats, wide }
+  }
+  const hasTwo = Boolean(shown.realisticPath && shown.secondaryPath)
+  const shownVariant: AvatarVariant = hasTwo ? variant : 'realistic'
+  return {
+    title: `${shown.emoji} ${shown.displayName}`,
+    status,
+    badge: badgeOf(shown, now),
+    description: shown.description,
+    avatar: await avatarFor($, shown, shownVariant, e.surface, maxColumns),
+    toggle: hasTwo ? (shownVariant === 'realistic' ? `[写实]  ${shown.secondaryLabel}` : `写实  [${shown.secondaryLabel}]`) : null,
+    prompts: shown.suggestedPrompts,
+    rows,
+    stats,
+    wide,
+  }
+}
+
 const brief = (text: string, max = 28) => (text.length > max ? `${text.slice(0, max)}…` : text)
 
 export const register: Register = on => {
@@ -256,6 +371,8 @@ export const register: Register = on => {
     const started = await next(e)
     catalog = null
     rendered = null
+    avatarCache.clear()
+    terminalEnvCache = null
     // Earlier versions pinned a notice (drawn with a warning mark); the status line replaces it.
     $.ui.status(undefined)
     await $.command.register({
@@ -331,6 +448,12 @@ export const register: Register = on => {
     return text === e.props.text ? next(e) : next({ ...e, props: { ...e.props, text } })
   })
 
+  // `/persona panel`: the console, drawn from a view register.tsx gathers.
+  on('ui.render', { component: 'Pane', requestId: PANEL }, async ($, e) => {
+    const actions: PanelActions = { pick: () => {}, prompt: () => {}, toggle: () => {} }
+    return drawPanel($, e, await buildPanelView($, e), actions)
+  })
+
   // `/persona` with no arguments: a dialog to walk with the arrows, as /model has.
   on('ui.render', { component: 'Pane', requestId: PICKER }, async ($, e) => {
     const { Box, Text, Button } = $.ui.resolve(e)
@@ -391,6 +514,8 @@ export const register: Register = on => {
     if (verb === 'reload' || verb === '刷新') {
       catalog = null
       rendered = null
+      avatarCache.clear()
+      terminalEnvCache = null
       await refreshStatus($)
       return { text: `已重新扫描。\n\n${await listText($)}` }
     }
