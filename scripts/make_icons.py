@@ -6,7 +6,9 @@ writes one for each plugin:
   plugins/environment-context/.claude-plugin/icon.png   a sun behind a cloud
   plugins/persona-hub/.claude-plugin/icon.png           persona cards in a fan
 
-Both are 512x512 RGBA PNG, drawn at four times the size and scaled down. No
+Both are 512x512 RGBA PNG, drawn at four times the size and scaled down: colour
+with Lanczos, transparency as the exact share of each pixel the rounded tile
+covers, so nothing shows past its edge. No
 persona reference image is used (their licences do not cover a public icon),
 and neither icon uses a sunburst or Claude's terracotta.
 
@@ -15,17 +17,26 @@ Usage:  python scripts/make_icons.py
 Needs:  Pillow (pip install pillow)
 """
 
+from __future__ import annotations  # the hints name Image even when Pillow is missing
+
 import io
+import math
 import os
+import subprocess
 import sys
 from typing import Callable
 
-from PIL import Image, ImageDraw
+try:
+    from PIL import Image, ImageDraw
+except ImportError:  # the usage text needs no Pillow; everything else says so
+    Image = ImageDraw = None
 
 SIDE = 512
 SCALE = 4
 MAX_BYTES = 2 * 1024 * 1024
 CLAUDE_TERRACOTTA = (217, 119, 87)
+MARGIN = 0.04  # transparent border round the tile, as a fraction of the side
+RADIUS = 0.22  # corner radius, as a fraction of the tile's side
 
 
 S = SIDE * SCALE  # the canvas everything is drawn on
@@ -37,22 +48,29 @@ def _at(*fractions: float) -> list[int]:
 
 
 def _tile(top: tuple[int, int, int], bottom: tuple[int, int, int]) -> Image.Image:
-    """A rounded square with a vertical gradient, transparent outside it."""
+    """The tile's vertical gradient over the whole canvas; _finish cuts the rounded square out."""
     gradient = Image.new('RGBA', (1, S))
     for y in range(S):
         t = y / (S - 1)
         gradient.putpixel((0, y), tuple(round(a + (b - a) * t) for a, b in zip(top, bottom)) + (255,))
-    gradient = gradient.resize((S, S))
+    return gradient.resize((S, S))
+
+
+def _mask() -> Image.Image:
+    """The rounded square, white on black, at canvas size."""
     mask = Image.new('L', (S, S), 0)
-    margin, inner = round(0.04 * S), S - 2 * round(0.04 * S)
-    ImageDraw.Draw(mask).rounded_rectangle([margin, margin, S - margin - 1, S - margin - 1], radius=round(0.22 * inner), fill=255)
-    tile = Image.new('RGBA', (S, S), (0, 0, 0, 0))
-    tile.paste(gradient, (0, 0), mask)
-    return tile
+    margin, inner = round(MARGIN * S), S - 2 * round(MARGIN * S)
+    ImageDraw.Draw(mask).rounded_rectangle([margin, margin, S - margin - 1, S - margin - 1], radius=round(RADIUS * inner), fill=255)
+    return mask
 
 
 def _finish(canvas: Image.Image) -> Image.Image:
-    return canvas.resize((SIDE, SIDE), Image.LANCZOS)
+    """Scale down. Lanczos keeps the drawing crisp, but on the tile's edge it spills a faint
+    ring outside and a faint dip inside; an area average of the mask gives each pixel exactly
+    the share the tile covers, so the transparency comes from that instead."""
+    icon = canvas.resize((SIDE, SIDE), Image.LANCZOS)
+    icon.putalpha(_mask().resize((SIDE, SIDE), Image.BOX))
+    return icon
 
 
 def draw_environment_icon() -> Image.Image:
@@ -129,9 +147,7 @@ def self_test() -> None:
     for name, draw in ICONS.items():
         img = draw()
         assert img.size == (SIDE, SIDE) and img.mode == 'RGBA', name
-        for corner in [(0, 0), (SIDE - 1, 0), (0, SIDE - 1), (SIDE - 1, SIDE - 1)]:
-            assert img.getpixel(corner)[3] == 0, (name, corner)
-        assert img.getpixel((SIDE // 2, SIDE // 2))[3] == 255, name
+        _check_tile_edge(name, img)
         buf = io.BytesIO()
         img.save(buf, 'PNG')
         assert len(buf.getvalue()) < MAX_BYTES, name
@@ -140,11 +156,34 @@ def self_test() -> None:
         near = sum(1 for i in range(0, len(px), 4) if px[i + 3] > 0 and abs(px[i] - r0) + abs(px[i + 1] - g0) + abs(px[i + 2] - b0) < 60)
         assert near < SIDE * SIDE // 1000, (name, near)
     assert ICONS['environment-context']().tobytes() != ICONS['persona-hub']().tobytes()
+    # Without Pillow the script says what it needs instead of a traceback.
+    blocked = subprocess.run(
+        [sys.executable, '-c', "import runpy, sys; sys.modules['PIL'] = None; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')",
+         os.path.abspath(__file__), '--self-test'],
+        capture_output=True, text=True, encoding='utf-8', env={**os.environ, 'PYTHONIOENCODING': 'utf-8'})
+    assert blocked.returncode == 1 and '需要 Pillow' in blocked.stdout and 'Traceback' not in blocked.stderr, (blocked.returncode, blocked.stdout, blocked.stderr)
     # Only no argument writes the icons: --help or a typo must not rewrite committed files.
     assert command([]) == 'write'
     assert command(['--self-test']) == 'self-test'
     for other in (['--help'], ['-h'], ['--selftest'], ['--self-test', 'extra']):
         assert command(other) == 'usage', other
+
+
+def _check_tile_edge(name: str, img: Image.Image) -> None:
+    """Nothing outside the tile, all of it opaque inside, and its corners rounded."""
+    alpha = img.getchannel('A').tobytes()
+    edge = round(MARGIN * S) / SCALE  # where the tile begins, in icon pixels (20.5)
+    outside = {i for i in range(SIDE) if i + 1 <= edge or i >= SIDE - edge}
+    for y in range(SIDE):
+        for x in range(SIDE):
+            if x in outside or y in outside:
+                assert alpha[y * SIDE + x] == 0, (name, 'fringe outside the tile', (x, y), alpha[y * SIDE + x])
+    first, last = math.ceil(edge), SIDE - 1 - math.ceil(edge)  # the outermost pixels wholly inside the tile's square
+    for i in range(first, last + 1):
+        for x, y in ((i, SIDE // 2), (SIDE // 2, i)):
+            assert alpha[y * SIDE + x] == 255, (name, 'not opaque inside the tile', (x, y), alpha[y * SIDE + x])
+    for x, y in ((first, first), (last, first), (first, last), (last, last)):
+        assert alpha[y * SIDE + x] == 0, (name, 'corner not rounded', (x, y))
 
 
 def command(argv: list[str]) -> str:
@@ -164,6 +203,9 @@ def main() -> int:
 if __name__ == '__main__':
     sys.stdout.reconfigure(errors='backslashreplace')
     what = command(sys.argv[1:])
+    if what != 'usage' and Image is None:
+        print('需要 Pillow：pip install pillow')
+        sys.exit(1)
     if what == 'self-test':
         self_test()
         sys.exit(0)

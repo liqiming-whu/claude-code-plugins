@@ -212,7 +212,7 @@ python scripts/make_avatars.py --self-test
 python scripts/make_icons.py --self-test
 ```
 
-插件图标由 `python scripts/make_icons.py` 生成，写到各插件的 `.claude-plugin/icon.png`：图案全部用代码绘制，不使用人设参考图。
+插件图标由 `python scripts/make_icons.py` 生成，写到各插件的 `.claude-plugin/icon.png`（需要 Pillow）。只有不带参数时才写文件；`--self-test` 只做自测，其他参数只打印用法。
 
 测试覆盖格式化输出、命令解析、PowerShell 编码与 `pmset` 解析，以及通过真实插件钩子的端到端流程：环境信息附加到消息后、先后返回的天气刷新不互相覆盖、人设段写入系统提示、外部人设扫描与平台用语转换。网络、PowerShell、macOS 命令与文件系统在测试中用桩替代。
 
@@ -220,4 +220,5 @@ python scripts/make_icons.py --self-test
 
 - 插件代码采用 [MIT](LICENSE)。天气与地理编码代码移植自 `dsh-environment-context`（MIT）。
 - **小克**的参考图沿用 `dsh-persona-hub` / Antigravity Plugins 的同名人设。二次元立绘（`anime.jpg`）出自 ZipZipPipe 的《AI娘化》，由 [ai-girls](https://github.com/shuaizenge/ai-girls) 收录，使用时须署名，限非商业用途。写实参考图仅供个人使用。
+- 两个插件的图标（各插件的 `.claude-plugin/icon.png`）由 `scripts/make_icons.py` 用代码绘制，是本仓库的原创图形，没有使用人设参考图或其他第三方图片。
 - 天气数据来自 [Open-Meteo](https://open-meteo.com/)、[MET Norway](https://api.met.no/) 与 [wttr.in](https://wttr.in/)。
