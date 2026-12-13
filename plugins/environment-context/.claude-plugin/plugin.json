@@ -1,6 +1,6 @@
 {
   "name": "environment-context",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "每条消息后附加实时环境信息：时间、天气、电量与设备（移植自 dsh-environment-context）",
   "license": "MIT",
   "author": {
