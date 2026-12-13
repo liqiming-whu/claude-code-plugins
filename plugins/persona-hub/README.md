@@ -4,7 +4,7 @@
 
 人设包可以在 `plugin.json` 里声明按日期变化的状态徽标（`statusBadge`，写法与 DSH 版相同），显示在选择框、列表和状态栏上，不会注入给模型。
 
-输入 `/persona panel` 打开人设控制台面板：头像、人设卡片、建议提问、人设画廊和会话统计。`↑` `↓` 预览，`Enter` 或 `1`–`9` 切换，`a`–`c` 把建议提问填进输入框，`v` 切换形象，`Esc` 关闭。kitty、Ghostty、iTerm2 和桌面版显示真实图片，其他终端显示像素头像（`/persona avatar auto|pixel|image` 可以指定）。头像文件用仓库根目录的 `scripts/make_avatars.py` 生成（需要 Pillow），没有时显示占位文字。
+输入 `/persona panel` 打开人设控制台面板：头像、人设卡片、建议提问、人设画廊和会话统计。`↑` `↓` 预览，`Enter` 或 `1`–`9` 切换，`a`–`c` 把建议提问填进输入框，`v` 切换形象，`Esc` 关闭。kitty、Ghostty、iTerm2 和桌面版显示真实图片，其他终端显示像素头像（`/persona avatar auto|pixel|image` 可以指定）。头像文件用仓库根目录的 `scripts/make_avatars.py` 生成（需要 Pillow），生成后输入 `/persona reload` 让面板读到新文件；没有头像文件时显示占位文字。
 
 状态栏末尾会显示当前人设，以及一段简短的用量：订阅的 5 小时与 7 天额度窗口、上下文占用、主对话上一轮的提示缓存命中率（`/persona quota off` 可隐藏）。
 

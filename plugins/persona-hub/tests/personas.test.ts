@@ -239,6 +239,8 @@ describe('panel figures', () => {
   test('off a subscription the cost stands in; missing figures leave no line', () => {
     expect(formatStatsLines({ model: null, turns: null, cacheHit: null, usage: { cost: { usd: 1.234 } } }, NOW, 480)).toEqual(['费用   ≈$1.23（估算）'])
     expect(formatStatsLines({ model: null, turns: null, cacheHit: 40, usage: { promptCache: { isWarm: false } } }, NOW, 480)).toEqual(['缓存   40% · 已冷却'])
+    // Warm when measured, past its expiry now.
+    expect(formatStatsLines({ model: null, turns: null, cacheHit: 40, usage: { promptCache: { isWarm: true, expiresAt: NOW - 1 } } }, NOW, 480)).toEqual(['缓存   40% · 已冷却'])
   })
   test('usage keeps only the figures the panel draws', () => {
     const kept = usageOf({ context: { percent: 5, tokens: 10, window: 20, breakdown: {} } as never, rateLimits: [] })

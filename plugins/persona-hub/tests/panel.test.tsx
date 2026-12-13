@@ -1,6 +1,7 @@
+import type { SessionMessage } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
-import { fillRefusalText } from '../hooks/panel'
-import { COMPOSE, openPanel, PANEL, PNG, ppmBase64, RUN, setup } from './support'
+import { fillRefusalText, galleryStep } from '../hooks/panel'
+import { COMPOSE, NOW, openPanel, PANEL, PNG, ppmBase64, RUN, setup } from './support'
 
 test('/persona panel opens the console pane', async ($, on) => {
   setup(on)
@@ -191,5 +192,90 @@ test('previewing and toggling leave the system prompt alone', async ($, on) => {
   await ui.press({ key: 'avatar:toggle' })
   await $.ui.focus({ ...FOCUS, element: 'persona:suwan-persona' })
   expect(await $.prompt.compose(COMPOSE)).toEqual(before)
+  await ui.unmount()
+})
+
+const AUTO = { origin: { kind: 'plugin', name: 'persona-hub' } } as const
+
+test('a switch made elsewhere moves the card to the new setting, wherever the ring rests', async ($, on) => {
+  setup(on)
+  on('ui.focus', { plugin: '*' }, () => ({}))
+  await openPanel($, on)
+  const ui = await $.ui.mount(PANEL)
+  // The set row takes the ring as the pane takes the keyboard.
+  await $.ui.focus({ ...FOCUS, ...AUTO, element: 'persona:xiaoke-persona' })
+  await $.command.run({ command: 'persona', args: '苏晚', ...RUN })
+  expect(await ui.find({ type: 'Text', text: '🌙 苏晚 (示例师姐)' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '○ 预览中（未启用）' })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', key: 'prompt:0' })).toBeUndefined()
+  // A preview, then a switch made elsewhere: the card shows what was set.
+  await $.ui.focus({ ...FOCUS, element: 'persona:xiaoke-persona' })
+  expect(await ui.find({ type: 'Text', text: '○ 预览中（未启用）' })).toBeDefined()
+  await $.command.run({ command: 'persona', args: 'off', ...RUN })
+  expect(await ui.find({ type: 'Text', text: '🚫 不使用人设' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the arrows step through the gallery rows and hand the key on past its ends', () => {
+  const ids = ['xiaoke-persona', 'suwan-persona', 'none']
+  expect(galleryStep(ids, 'xiaoke-persona', 'down')).toBe('suwan-persona')
+  expect(galleryStep(ids, 'none', 'up')).toBe('suwan-persona')
+  expect(galleryStep(ids, 'xiaoke-persona', 'up')).toBeNull()
+  expect(galleryStep(ids, 'none', 'down')).toBeNull()
+  expect(galleryStep(ids, 'suwan-persona', 'left')).toBeNull()
+  expect(galleryStep(ids, 'gone-persona', 'down')).toBeNull()
+})
+
+test('a wide panel holds an avatar placeholder to the avatar column, leaving the card its room', async ($, on) => {
+  setup(on)
+  await openPanel($, on)
+  await $.command.run({ command: 'persona', args: '苏晚', ...RUN })
+  const ui = await $.ui.mount({ ...PANEL, props: { ...PANEL.props, bodyColumns: 80 } })
+  expect((await ui.find({ key: 'avatar:column' }))?.props).toMatchObject({ width: 32 })
+  expect(await ui.find({ type: 'Text', text: /🌙 没有可用的头像文件/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a PPM too tall for any Raster shows the placeholder instead of breaking the panel', async ($, on) => {
+  setup(on, undefined, undefined, { bytes: { 'personas/xiaoke-persona/avatar/realistic.ppm': ppmBase64(1, 513, () => [10, 20, 30]) } })
+  await openPanel($, on)
+  const ui = await $.ui.mount(PANEL)
+  expect(await ui.find({ type: 'Text', text: /☕ 没有可用的头像文件/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a PNG cut short shows the placeholder, not a broken picture', async ($, on) => {
+  setup(on, { settings: { avatarMode: 'image' } }, undefined, { bytes: { 'personas/xiaoke-persona/avatar/realistic.png': PNG.slice(0, 60) } })
+  await openPanel($, on)
+  const ui = await $.ui.mount(PANEL)
+  expect(await ui.find({ type: 'Image' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /☕ 没有可用的头像文件/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('once the conversation is replaced, the panel reads its figures afresh', async ($, on) => {
+  setup(on)
+  const summary: SessionMessage[] = [{ role: 'user', text: '摘要', toolUses: [] }]
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200_000, tokens: 4_000, percent: 2 }, rateLimits: [] } }))
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+  on('session.compact', () => ({ messages: summary }))
+  await openPanel($, on)
+  const ui = await $.ui.mount(PANEL)
+  await $.session.measure({ context: { window: 200_000, tokens: 152_000, percent: 76 }, rateLimits: [], changed: ['context'] })
+  expect(await ui.find({ type: 'Text', text: /^上下文 .* 76%/ })).toBeDefined()
+  await $.session.compact({ trigger: 'manual', messages: summary })
+  expect(await ui.find({ type: 'Text', text: /^上下文 .* 2%/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('an open panel says the cache went cold when it expires, with no new measure', async ($, on) => {
+  const { clock } = setup(on)
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+  await openPanel($, on)
+  const ui = await $.ui.mount(PANEL)
+  await $.session.measure({ context: { window: 200_000, tokens: 4_000, percent: 2 }, rateLimits: [], promptCache: { isWarm: true, expiresAt: NOW + 5 * 60_000, ttl: '5m' }, changed: ['promptCache'] })
+  expect(await ui.find({ type: 'Text', text: '缓存   预热中，约 5 分钟后过期' })).toBeDefined()
+  await clock.advance(6 * 60_000)
+  expect(await ui.find({ type: 'Text', text: '缓存   已冷却' })).toBeDefined()
   await ui.unmount()
 })

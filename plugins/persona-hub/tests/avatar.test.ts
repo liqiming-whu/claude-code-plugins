@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { avatarModeFor, decodeBase64, encodeBase64, imageBox, parsePpm, pixelAvatar, pngSize, rasterCells, rasterSize, scalePixels, secondaryLabelOf } from '../hooks/avatar'
+import { PNG } from './support'
 
 const ascii = (s: string) => Uint8Array.from(s, c => c.charCodeAt(0))
 const ppm = (header: string, data: number[]) => Uint8Array.from([...ascii(header), ...data])
@@ -47,6 +48,8 @@ describe('pixel avatar', () => {
     expect(rasterSize({ width: 64, height: 96 }, 10)).toEqual({ columns: 10, rows: 8 })
     expect(rasterSize({ width: 2, height: 4 }, 40)).toEqual({ columns: 2, rows: 2 })
     expect(rasterSize({ width: 40, height: 200 }, 40)).toEqual({ columns: 20, rows: 50 })
+    // Past 256 rows even one column wide: no Raster the engine takes.
+    expect(rasterSize({ width: 1, height: 513 }, 40)).toBeNull()
   })
   test('each cell is an upper half block over two pixels, little-endian', () => {
     expect(words(rasterCells({ width: 2, height: 4, rgb: Uint8Array.from(DATA) }))).toEqual([
@@ -61,10 +64,15 @@ describe('pixel avatar', () => {
 })
 
 describe('picture', () => {
-  test('a PNG header gives its size', () => {
-    const header = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 1, 0, 0, 0, 1, 0x80, 8, 2, 0, 0, 0, 0xcd, 0xa0, 0x2b, 0xe9])
-    expect(pngSize(header)).toEqual({ width: 256, height: 384 })
+  test('a whole PNG gives its size', () => {
+    expect(pngSize(decodeBase64(PNG))).toEqual({ width: 256, height: 384 })
     expect(pngSize(ascii('GIF89a'))).toBeNull()
+  })
+  test('a PNG cut short anywhere is not whole: no picture', () => {
+    const whole = decodeBase64(PNG)
+    expect(pngSize(whole.subarray(0, 33))).toBeNull()
+    expect(pngSize(whole.subarray(0, 60))).toBeNull()
+    expect(pngSize(whole.subarray(0, whole.length - 12))).toBeNull()
   })
   test('a PNG cut off inside its IHDR chunk is not a PNG the engine will draw', () => {
     expect(pngSize(Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 1, 0, 0, 0, 1, 0x80]))).toBeNull()

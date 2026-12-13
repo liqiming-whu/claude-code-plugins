@@ -16,6 +16,8 @@ export type Pixels = { width: number; height: number; rgb: Uint8Array }
 /** A Raster keeps 1024 colour pairs at once; past that the terminal merges colours. */
 const MAX_CELLS = 1024
 const MAX_COLUMNS = 32
+/** The engine refuses a Raster taller than this, and with it the whole tree. */
+const MAX_ROWS = 256
 const UPPER_HALF = 0x2580
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 const LOOKUP = new Map([...ALPHABET].map((ch, i) => [ch, i] as const))
@@ -121,11 +123,13 @@ export function scalePixels(src: Pixels, width: number, height: number): Pixels 
 }
 
 /** Cells for a picture: its proportion kept (a cell is two pixels tall), at most 32 columns and 1024 cells. */
-export function rasterSize(src: { width: number; height: number }, maxColumns: number): { columns: number; rows: number } {
+export function rasterSize(src: { width: number; height: number }, maxColumns: number): { columns: number; rows: number } | null {
   const rowsFor = (c: number) => Math.max(1, Math.round((c * src.height) / src.width / 2))
+  const fits = (c: number) => c * rowsFor(c) <= MAX_CELLS && rowsFor(c) <= MAX_ROWS
   let columns = Math.max(1, Math.min(MAX_COLUMNS, Math.floor(maxColumns), src.width))
-  while (columns > 1 && columns * rowsFor(columns) > MAX_CELLS) columns--
-  return { columns, rows: rowsFor(columns) }
+  while (columns > 1 && !fits(columns)) columns--
+  // Too tall even one column wide: no Raster the engine takes.
+  return fits(columns) ? { columns, rows: rowsFor(columns) } : null
 }
 
 /** A Raster's `cells`: per cell, row-major, `▀` with the upper pixel as foreground and the lower as background. */
@@ -149,26 +153,42 @@ export function rasterCells(px: Pixels): string {
   return encodeBase64(out)
 }
 
-export function pixelAvatar(src: Pixels, maxColumns: number): { columns: number; rows: number; cells: string } {
-  const { columns, rows } = rasterSize(src, maxColumns)
-  return { columns, rows, cells: rasterCells(scalePixels(src, columns, rows * 2)) }
+export function pixelAvatar(src: Pixels, maxColumns: number): { columns: number; rows: number; cells: string } | null {
+  const size = rasterSize(src, maxColumns)
+  if (!size) return null
+  return { ...size, cells: rasterCells(scalePixels(src, size.columns, size.rows * 2)) }
 }
 
 // ---- Picture ---------------------------------------------------------------
 
 /**
- * A PNG's size from its IHDR chunk, or null when the bytes are not a PNG the
- * engine will draw: it refuses a whole tree whose PNG lacks a whole IHDR chunk
- * (13 bytes of data and a CRC) after the signature.
+ * A whole PNG's size, or null when the bytes are not one: its chunks must run
+ * whole from an IHDR (13 bytes of data) through at least one IDAT to an IEND.
+ * The engine refuses a whole tree whose PNG lacks the IHDR, and a surface draws
+ * only the alt for one cut short; neither says to make the file again. The
+ * CRCs are not checked: what goes wrong with a copied file is its end.
  */
 export function pngSize(bytes: Uint8Array): { width: number; height: number } | null {
-  if (bytes.length < 33 || PNG_SIGNATURE.some((b, i) => bytes[i] !== b)) return null
+  if (bytes.length < 8 || PNG_SIGNATURE.some((b, i) => bytes[i] !== b)) return null
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  if (view.getUint32(8) !== 13) return null
-  if (String.fromCharCode(bytes[12]!, bytes[13]!, bytes[14]!, bytes[15]!) !== 'IHDR') return null
-  const width = view.getUint32(16)
-  const height = view.getUint32(20)
-  return width > 0 && height > 0 ? { width, height } : null
+  let size: { width: number; height: number } | null = null
+  let hasData = false
+  for (let at = 8; at + 12 <= bytes.length; ) {
+    const length = view.getUint32(at)
+    const type = String.fromCharCode(bytes[at + 4]!, bytes[at + 5]!, bytes[at + 6]!, bytes[at + 7]!)
+    const end = at + 12 + length
+    if (end > bytes.length) return null
+    if (at === 8) {
+      if (type !== 'IHDR' || length !== 13) return null
+      const width = view.getUint32(16)
+      const height = view.getUint32(20)
+      if (width === 0 || height === 0) return null
+      size = { width, height }
+    } else if (type === 'IDAT') hasData = true
+    else if (type === 'IEND') return hasData ? size : null
+    at = end
+  }
+  return null
 }
 
 /** The cells an Image takes: its proportion kept over cells `cell` pixels in size (1:2 when unknown). */

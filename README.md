@@ -150,7 +150,7 @@ pip install pillow
 python scripts/make_avatars.py <人设文件夹>...
 ```
 
-脚本为每个人设文件夹生成 `avatar/realistic.ppm`、`avatar/realistic.png`，有第二张参考图时再生成 `avatar/secondary.ppm`、`avatar/secondary.png`，已有的直接覆盖。没有头像文件的人设，面板上显示占位文字。
+脚本为每个人设文件夹生成 `avatar/realistic.ppm`、`avatar/realistic.png`，有第二张参考图时再生成 `avatar/secondary.ppm`、`avatar/secondary.png`，已有的直接覆盖。人设目录在会话开始时扫描一次，所以生成或更新头像后，输入 `/persona reload`（或开始新会话）面板才会读到新文件。没有头像文件的人设，面板上显示占位文字。
 
 ## 📊 状态栏
 

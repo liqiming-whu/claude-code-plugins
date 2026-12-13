@@ -292,8 +292,10 @@ export function formatStatsLines(
   const cache = input.usage?.promptCache
   const cacheParts: string[] = []
   if (input.cacheHit !== null) cacheParts.push(`${input.cacheHit}%`)
-  if (cache && !cache.isWarm) cacheParts.push('已冷却')
-  else if (cache && typeof cache.expiresAt === 'number') cacheParts.push(`预热中，约 ${Math.max(0, Math.round((cache.expiresAt - nowMs) / 60_000))} 分钟后过期`)
+  // Warm is as measured; past its expiry the cache has cooled since.
+  const expired = typeof cache?.expiresAt === 'number' && cache.expiresAt <= nowMs
+  if (cache && (!cache.isWarm || expired)) cacheParts.push('已冷却')
+  else if (cache && typeof cache.expiresAt === 'number') cacheParts.push(`预热中，约 ${Math.max(1, Math.round((cache.expiresAt - nowMs) / 60_000))} 分钟后过期`)
   else if (cache) cacheParts.push('预热中')
   add('缓存   ', cacheParts)
 

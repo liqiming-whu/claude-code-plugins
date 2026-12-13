@@ -45,8 +45,8 @@ export function ppmBase64(width: number, height: number, pixel: (x: number, y: n
   return encodeBase64(Uint8Array.from([...header, ...data]))
 }
 
-/** A PNG's signature and whole IHDR chunk, 256×384: what the engine checks before it draws one. */
-export const PNG = encodeBase64(Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 1, 0, 0, 0, 1, 0x80, 8, 2, 0, 0, 0, 0xcd, 0xa0, 0x2b, 0xe9]))
+/** A whole 256×384 PNG (1-bit grey: IHDR, IDAT, IEND, each with its CRC), 92 bytes, that Pillow decodes. */
+export const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAQAAAAGAAQAAAABquYETAAAAI0lEQVR42u3BgQAAAADDoPlT3+AEVQEAAAAAAAAAAAAAAPAMMYAAAS+43H4AAAAASUVORK5CYII='
 
 /** The files read as bytes, base64, by the same keys as FILES. */
 export const BYTES: Record<string, string> = {

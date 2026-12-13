@@ -25,12 +25,21 @@ export type PanelView = {
   stats: readonly string[]
   /** The avatar beside the card rather than above its description. */
   wide: boolean
+  /** The avatar column's width beside the card: a placeholder wraps inside it. */
+  avatarWidth: number
 }
 
 export type PanelActions = { pick: (id: string) => void; prompt: (text: string) => void; toggle: () => void }
 
 const FOOTER = '↑↓ 移动 · Enter 选择 · 1–9 切换 · a–c 填入提问 · v 换形象 · Esc 关闭'
 const PROMPT_KEYS = ['a', 'b', 'c']
+
+/** Where ↑ or ↓ takes the ring from gallery row `at`: the row above or below, or null to hand the key on. */
+export function galleryStep(ids: readonly string[], at: string, key: string): string | null {
+  const i = ids.indexOf(at)
+  const j = key === 'up' ? i - 1 : key === 'down' ? i + 1 : -1
+  return i >= 0 && j >= 0 && j < ids.length ? ids[j]! : null
+}
 
 /** What a refused fill tells the person: only where no box exists is a retry no use. */
 export function fillRefusalText(refusal: string | undefined): string {
@@ -85,7 +94,7 @@ export function drawPanel($: EngineInterface, e: RenderInput<'Pane'>, view: Pane
   const card = view.wide ? (
     <Box flexDirection="row" gap={2}>
       {avatar || toggle ? (
-        <Box flexDirection="column" flexShrink={0}>
+        <Box key="avatar:column" flexDirection="column" flexShrink={0} width={view.avatarWidth}>
           {avatar}
           {toggle}
         </Box>

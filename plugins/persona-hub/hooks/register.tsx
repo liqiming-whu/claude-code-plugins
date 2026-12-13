@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, RenderInput } from 'claude-code'
+import type { EngineInterface, Register, RenderInput, Timer } from 'claude-code'
 
 import {
   AVATAR_MODES,
@@ -13,7 +13,7 @@ import {
   type AvatarVariant,
   type Pixels,
 } from './avatar'
-import { drawPanel, fillRefusalText, type PanelActions, type PanelAvatar, type PanelRow, type PanelView } from './panel'
+import { drawPanel, fillRefusalText, galleryStep, type PanelActions, type PanelAvatar, type PanelRow, type PanelView } from './panel'
 import {
   BADGE_COLORS,
   appendSegment,
@@ -71,8 +71,15 @@ let rendered: { id: string; text: string } | null = null
 let threadPersona: string | undefined
 let lastUsage: UsageLike | null = null
 let lastCacheHit: number | null = null
-/** Avatar files by path, read once: parsed pixels (PPM), base64 (PNG), or null for one unusable. */
-const avatarCache = new Map<string, Pixels | string | null>()
+/** A whole PNG, as base64, with the size its IHDR gives. */
+type PngFile = { base64: string; width: number; height: number }
+/** Avatar files by path, read once: a PPM's pixels or a whole PNG; null for one missing or unusable. */
+const ppmCache = new Map<string, Pixels | null>()
+const pngCache = new Map<string, PngFile | null>()
+/** The panel element the ring rests on, as the last move there left it. */
+let panelRing: string | null = null
+/** A fresh reading at the moment a warm cache would cool, which no measure announces. */
+let cacheTimer: Timer | null = null
 /** The variables that say whether this terminal draws pictures, read once a session. */
 let terminalEnvCache: Record<string, string | undefined> | null = null
 
@@ -198,6 +205,32 @@ async function refreshQuota($: $): Promise<void> {
 async function refreshStats($: $): Promise<void> {
   const stats = { usage: lastUsage, cacheHit: lastCacheHit }
   await update($, statsAtom, () => stats)
+  cacheTimer?.cancel()
+  cacheTimer = null
+  const cache = lastUsage?.promptCache
+  if (cache?.isWarm && typeof cache.expiresAt === 'number') {
+    const wait = cache.expiresAt - (await $.clock.now())
+    if (wait > 0) cacheTimer = $.clock.after(wait + 1_000, () => void rereadUsage($))
+  }
+}
+
+/** Each request moves a cache's expiry, so the timer reads the usage again rather than trusting the last measure. */
+async function rereadUsage($: $): Promise<void> {
+  lastUsage = await $.session.usage().then(usageOf, () => lastUsage)
+  await refreshQuota($)
+}
+
+/**
+ * The main conversation was replaced (a load) or rewritten (its own
+ * compaction): its system prompt is composed afresh, and its figures are
+ * read again rather than carried over from what it was.
+ */
+async function conversationReplaced($: $, isNew: boolean): Promise<void> {
+  threadPersona = undefined
+  if (isNew) lastCacheHit = null
+  lastUsage = await $.session.usage().then(usageOf, () => null)
+  await refreshStatus($)
+  await refreshQuota($)
 }
 
 /** The panel's session lines: the model and turn count read now, the usage as last measured. */
@@ -213,6 +246,8 @@ async function switchTo($: $, id: string): Promise<Persona | null> {
   const s = await readSettings($)
   await $.store.set('settings', { ...s, active: id })
   rendered = null
+  // An open panel's card follows the new setting, wherever its ring rests.
+  await update($, previewAtom, () => null)
   await refreshStatus($)
   return (await discover($)).find(p => p.id === id) ?? null
 }
@@ -234,7 +269,6 @@ async function choose($: $, id: string): Promise<void> {
 async function pickInPanel($: $, id: string): Promise<void> {
   if (id === (await readSettings($)).active) return
   await switchTo($, id)
-  await update($, previewAtom, () => id)
 }
 
 /** A suggested prompt: into the input box, and the panel closes; refused, the panel stays and says why. */
@@ -246,6 +280,7 @@ async function fillPrompt($: $, text: string): Promise<void> {
 
 /** `/persona panel`: the console, its preview following the set persona and its avatar on the main image. */
 async function showPanel($: $): Promise<string> {
+  panelRing = null
   await update($, previewAtom, () => null)
   await update($, variantAtom, () => 'realistic' as const)
   const opened = await $.ui.open({ id: PANEL, title: '人设控制台', focus: true, closeOnEscape: true, columns: 60, rows: 32 })
@@ -284,13 +319,6 @@ async function listText($: $): Promise<string> {
 const NONE_ID = 'none'
 /** Past this the PNG would crowd the 2 MiB a drawing's pictures share. */
 const MAX_PNG_BASE64 = 2_000_000
-/** A PNG's signature and whole IHDR chunk, 33 bytes, in base64: all pngSize reads. */
-const PNG_HEADER_BASE64 = 44
-
-/** The size of a PNG held as base64, read from its header alone. */
-function pngSizeOf(base64: string): { width: number; height: number } | null {
-  return pngSize(decodeBase64(base64.slice(0, PNG_HEADER_BASE64)))
-}
 
 /** TERMINAL_ENV_KEYS, each named literally: the engine lists the variables a module reads. */
 async function terminalEnv($: $): Promise<Record<string, string | undefined>> {
@@ -304,19 +332,26 @@ async function terminalEnv($: $): Promise<Record<string, string | undefined>> {
   return terminalEnvCache
 }
 
-/** An avatar file, read once: a PPM's pixels or a PNG's base64; null when missing or unusable. */
-async function readAvatarFile($: $, path: string, kind: 'ppm' | 'png'): Promise<Pixels | string | null> {
-  if (avatarCache.has(path)) return avatarCache.get(path) ?? null
-  let value: Pixels | string | null = null
-  try {
-    const { base64 } = await $.fs.read(path, { as: 'bytes' })
-    if (kind === 'ppm') value = parsePpm(decodeBase64(base64))
-    else if (base64.length <= MAX_PNG_BASE64 && pngSizeOf(base64)) value = base64
-  } catch {
-    value = null
+/** A PPM avatar's pixels, read once; null when missing or unusable. */
+async function readPpm($: $, path: string): Promise<Pixels | null> {
+  if (!ppmCache.has(path)) {
+    const pixels = await $.fs.read(path, { as: 'bytes' }).then(({ base64 }) => parsePpm(decodeBase64(base64)), () => null)
+    ppmCache.set(path, pixels)
   }
-  avatarCache.set(path, value)
-  return value
+  return ppmCache.get(path) ?? null
+}
+
+/** A PNG avatar, read and checked whole once; null when missing, cut short or too large. */
+async function readPng($: $, path: string): Promise<PngFile | null> {
+  if (!pngCache.has(path)) {
+    const png = await $.fs.read(path, { as: 'bytes' }).then(({ base64 }) => {
+      if (base64.length > MAX_PNG_BASE64) return null
+      const size = pngSize(decodeBase64(base64))
+      return size ? { base64, ...size } : null
+    }, () => null)
+    pngCache.set(path, png)
+  }
+  return pngCache.get(path) ?? null
 }
 
 async function avatarFor($: $, p: Persona, variant: AvatarVariant, surface: string, maxColumns: number): Promise<PanelAvatar> {
@@ -324,14 +359,14 @@ async function avatarFor($: $, p: Persona, variant: AvatarVariant, surface: stri
   const placeholder: PanelAvatar = { kind: 'placeholder', text: `${p.emoji} 没有可用的头像文件，可运行 scripts/make_avatars.py 生成` }
   const files = p.avatar[variant]
   if (avatarModeFor(surface, s.avatarMode, await terminalEnv($)) === 'pixel') {
-    const pixels = files.ppm ? await readAvatarFile($, files.ppm, 'ppm') : null
-    return pixels && typeof pixels !== 'string' ? { kind: 'raster', ...pixelAvatar(pixels, maxColumns) } : placeholder
+    const pixels = files.ppm ? await readPpm($, files.ppm) : null
+    const raster = pixels ? pixelAvatar(pixels, maxColumns) : null
+    return raster ? { kind: 'raster', ...raster } : placeholder
   }
-  const png = files.png ? await readAvatarFile($, files.png, 'png') : null
-  const size = typeof png === 'string' ? pngSizeOf(png) : null
-  if (typeof png !== 'string' || !size) return placeholder
+  const png = files.png ? await readPng($, files.png) : null
+  if (!png) return placeholder
   const cell = await read($, { plugin: 'engine', key: 'cellPixels' })
-  return { kind: 'image', png, ...imageBox(size, maxColumns, cell ?? undefined), alt: `${p.displayName} 的头像` }
+  return { kind: 'image', png: png.base64, ...imageBox(png, maxColumns, cell ?? undefined), alt: `${p.displayName} 的头像` }
 }
 
 /** Everything the panel shows, from the settings, the catalog and the panel's own state. */
@@ -345,7 +380,7 @@ async function buildPanelView($: $, e: RenderInput<'Pane'>): Promise<PanelView> 
   await read($, revisionAtom)
   const now = await $.clock.now()
 
-  const setId = list.some(p => p.id === s.active) ? s.active : NONE_ID
+  const setId = setIdOf(s.active, list)
   const shownId = previewId !== null && (previewId === NONE_ID || list.some(p => p.id === previewId)) ? previewId : setId
   const shown = list.find(p => p.id === shownId) ?? null
   const pendingFor = (id: string) => isPending(id === NONE_ID ? '' : id)
@@ -360,7 +395,7 @@ async function buildPanelView($: $, e: RenderInput<'Pane'>): Promise<PanelView> 
   const stats = await sessionFigures($)
 
   if (!shown) {
-    return { title: '🚫 不使用人设', status, badge: null, description: '恢复 Claude Code 默认风格', avatar: null, toggle: null, prompts: [], rows, stats, wide }
+    return { title: '🚫 不使用人设', status, badge: null, description: '恢复 Claude Code 默认风格', avatar: null, toggle: null, prompts: [], rows, stats, wide, avatarWidth: maxColumns }
   }
   const hasTwo = Boolean(shown.realisticPath && shown.secondaryPath)
   const shownVariant: AvatarVariant = hasTwo ? variant : 'realistic'
@@ -375,7 +410,13 @@ async function buildPanelView($: $, e: RenderInput<'Pane'>): Promise<PanelView> 
     rows,
     stats,
     wide,
+    avatarWidth: maxColumns,
   }
+}
+
+/** The gallery row of the set persona: its id, or the no-persona row when it is none or gone. */
+function setIdOf(active: string, list: readonly Persona[]): string {
+  return list.some(p => p.id === active) ? active : NONE_ID
 }
 
 const brief = (text: string, max = 28) => (text.length > max ? `${text.slice(0, max)}…` : text)
@@ -385,7 +426,8 @@ export const register: Register = on => {
     const started = await next(e)
     catalog = null
     rendered = null
-    avatarCache.clear()
+    ppmCache.clear()
+    pngCache.clear()
     terminalEnvCache = null
     // Earlier versions pinned a notice (drawn with a warning mark); the status line replaces it.
     $.ui.status(undefined)
@@ -422,19 +464,18 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // A vetoed load leaves the conversation as it was.
   on('session.load', async ($, e, next) => {
     const loaded = await next(e)
-    threadPersona = undefined
-    lastCacheHit = null
-    await refreshStatus($)
-    await refreshQuota($)
+    if (loaded.skip === undefined) await conversationReplaced($, true)
     return loaded
   })
 
+  // Only the main conversation's own compaction rewrites it: not a subagent's,
+  // not a precompute (which installs nothing), not one vetoed.
   on('session.compact', async ($, e, next) => {
     const compacted = await next(e)
-    threadPersona = undefined
-    await refreshStatus($)
+    if (e.agentId === undefined && e.trigger !== 'precompute' && compacted.skip === undefined) await conversationReplaced($, false)
     return compacted
   })
 
@@ -473,13 +514,29 @@ export const register: Register = on => {
   })
 
   // The ring moving through the gallery previews the row it lands on; the setting stays.
+  // On the set row, as autoFocus puts it there, the card follows the setting
+  // itself, so a switch made elsewhere still moves it.
   on('ui.focus', { requestId: PANEL }, async ($, e, next) => {
     const moved = await next(e)
-    if (!moved.deny && e.element?.startsWith('persona:')) {
+    if (moved.deny) return moved
+    panelRing = e.element ?? null
+    if (e.element?.startsWith('persona:')) {
       const id = e.element.slice('persona:'.length)
-      await update($, previewAtom, () => id)
+      const setId = setIdOf((await readSettings($)).active, await discover($))
+      await update($, previewAtom, () => (id === setId ? null : id))
     }
     return moved
+  })
+
+  // ↑ and ↓ walk the gallery while the ring is on it: in a pane taller than its
+  // body the engine would scroll with them instead. Past either end the key goes on.
+  on('ui.key', { component: 'Pane', requestId: PANEL }, async ($, e, next) => {
+    const at = panelRing?.startsWith('persona:') ? panelRing.slice('persona:'.length) : null
+    if (at === null || e.ctrl || e.shift || e.meta) return next(e)
+    const target = galleryStep([...(await discover($)).map(p => p.id), NONE_ID], at, e.key)
+    if (target === null) return next(e)
+    await $.ui.focus({ requestId: PANEL, key: `persona:${target}` })
+    return {}
   })
 
   // `/persona` with no arguments: a dialog to walk with the arrows, as /model has.
@@ -542,7 +599,8 @@ export const register: Register = on => {
     if (verb === 'reload' || verb === '刷新') {
       catalog = null
       rendered = null
-      avatarCache.clear()
+      ppmCache.clear()
+      pngCache.clear()
       terminalEnvCache = null
       await refreshStatus($)
       return { text: `已重新扫描。\n\n${await listText($)}` }

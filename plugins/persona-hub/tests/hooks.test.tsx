@@ -1,3 +1,4 @@
+import type { SessionMessage } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 import { tinted } from '../hooks/personas'
 import { COMPOSE, PICKER, RUN, STATUS_LINE, TURN, setup } from './support'
@@ -170,4 +171,39 @@ test('a dated status badge shows in the status line, the list and the picker, an
   const later = await $.ui.mount(STATUS_LINE)
   expect(line.last()).toBe(`🌙 苏晚 · ${tinted('常态在线', 'sky')}`)
   await later.unmount()
+})
+
+test('only a compaction or load that replaces the main conversation applies a waiting switch', async ($, on) => {
+  setup(on)
+  on('prompt.submit', (_, e) => ({ text: e.text, context: e.context }))
+  const summary: SessionMessage[] = [{ role: 'user', text: '摘要', toolUses: [] }]
+  let compacted: { messages: SessionMessage[] } | { skip: string } = { messages: summary }
+  on('session.compact', () => compacted)
+  // The kit answers a load only with a veto: `{ id }` is the engine's alone.
+  on('session.load', () => ({ skip: 'kept' }))
+  const status = async () => {
+    const ui = await $.ui.mount(STATUS_LINE)
+    const text = (await ui.find({ type: 'Text' }))?.text
+    await ui.unmount()
+    return text
+  }
+
+  await $.command.run({ command: 'persona', args: '苏晚', ...RUN })
+  await $.prompt.submit({ text: '师姐好', wait: false, origin: { kind: 'composer' } })
+  await $.command.run({ command: 'persona', args: '小克', ...RUN })
+  const waiting = '🌙 苏晚 → ☕ 小克（/clear 后生效）'
+  expect(await status()).toBe(waiting)
+
+  // A subagent's compaction, a precompute, a vetoed compaction and a vetoed load leave the conversation as it was.
+  await $.session.compact({ trigger: 'auto', agentId: 'a1', messages: summary })
+  await $.session.compact({ trigger: 'precompute', messages: summary })
+  compacted = { skip: 'a hook kept it' }
+  await $.session.compact({ trigger: 'manual', messages: summary })
+  await $.session.load({ id: 'other' })
+  expect(await status()).toBe(waiting)
+
+  // The main conversation's own compaction applies it.
+  compacted = { messages: summary }
+  await $.session.compact({ trigger: 'auto', messages: summary })
+  expect(await status()).not.toContain('/clear 后生效')
 })
