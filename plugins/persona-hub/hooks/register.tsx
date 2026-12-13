@@ -258,6 +258,12 @@ function switchMessage(target: Persona | null): string {
   return `${now}${when}`
 }
 
+/** The picker's last row: the console opens in its place, as `/persona panel` opens it. */
+async function panelFromPicker($: $): Promise<void> {
+  await $.ui.close({ id: PICKER })
+  await showPanel($)
+}
+
 /** A pick in the picker: store it, close the dialog, say when it applies. */
 async function choose($: $, id: string): Promise<void> {
   const target = await switchTo($, id)
@@ -434,7 +440,7 @@ export const register: Register = on => {
     await $.command.register({
       name: 'persona',
       description: '人设：选择、切换或停用当前人设',
-      argumentHint: '[名字|off|list|preview|reload|quota on|off|dir <路径>]',
+      argumentHint: '[名字|panel|off|list|avatar|preview|reload|quota on|off|dir <路径>]',
     })
     await refreshStatus($)
     lastUsage = usageOf(await $.session.usage())
@@ -558,8 +564,8 @@ export const register: Register = on => {
     const chosen = list.find(p => p.id === current)
     const chosenBadge = badgeOf(chosen, now)
     const footer = threadPersona !== undefined
-      ? '↑↓ 选择 · Enter 确认 · Esc 取消 · 本对话已开始，切换后输入 /clear 生效'
-      : '↑↓ 选择 · Enter 确认 · Esc 取消'
+      ? '↑↓ 选择 · Enter 确认 · P 控制台 · Esc 取消 · 本对话已开始，切换后输入 /clear 生效'
+      : '↑↓ 选择 · Enter 确认 · P 控制台 · Esc 取消'
     return (
       <Box flexDirection="column">
         {chosen && chosenBadge ? <Text color={BADGE_COLORS[chosenBadge.tone]}>{`${label(chosen)}：${chosenBadge.text}`}</Text> : null}
@@ -577,6 +583,9 @@ export const register: Register = on => {
             <Text dimColor>{`  ${row.note}`}</Text>
           </Button>
         ))}
+        <Button key="open:panel" plain hotkey="p" onPress={() => panelFromPicker($)}>
+          📋 打开人设控制台
+        </Button>
         <Text dimColor>{footer}</Text>
       </Box>
     )
@@ -589,7 +598,7 @@ export const register: Register = on => {
 
     if (!verb) {
       const list = await discover($)
-      const opened = await $.ui.open({ id: PICKER, title: '选择人设', focus: true, closeOnEscape: true, holdToasts: true, rows: list.length + 4 })
+      const opened = await $.ui.open({ id: PICKER, title: '选择人设', focus: true, closeOnEscape: true, holdToasts: true, rows: list.length + 5 })
       if (opened.isPlaced) return { text: '选择人设：↑↓ 移动，Enter 确认，Esc 取消。' }
       return { text: await listText($) }
     }

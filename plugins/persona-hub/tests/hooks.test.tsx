@@ -120,7 +120,7 @@ test('/persona alone opens a picker; a press switches, closes it and says when i
   expect(opened).toEqual(['persona-picker'])
 
   const ui = await $.ui.mount(PICKER)
-  expect(await ui.findAll({ type: 'Button' })).toHaveLength(3)
+  expect(await ui.findAll({ type: 'Button' })).toHaveLength(4)
   await ui.press({ key: 'suwan-persona' })
   await ui.unmount()
 
@@ -206,4 +206,34 @@ test('only a compaction or load that replaces the main conversation applies a wa
   compacted = { messages: summary }
   await $.session.compact({ trigger: 'auto', messages: summary })
   expect(await status()).not.toContain('/clear 后生效')
+})
+
+test('the picker’s last row opens the console in its place', async ($, on) => {
+  setup(on)
+  const opened: string[] = []
+  const closed: string[] = []
+  on('ui.open', (_, e) => { opened.push(e.id); return { value: { isPlaced: true } } })
+  on('ui.close', (_, e) => { closed.push(e.id); return { value: undefined } })
+  await $.command.run({ command: 'persona', args: '', ...RUN })
+  const ui = await $.ui.mount(PICKER)
+  const entry = await ui.find({ type: 'Button', key: 'open:panel' })
+  expect(entry?.text).toBe('📋 打开人设控制台')
+  expect(entry?.props).toMatchObject({ hotkey: 'p' })
+  expect(await ui.find({ type: 'Text', text: /P 控制台/ })).toBeDefined()
+  await ui.press({ key: 'open:panel' })
+  await ui.unmount()
+  expect(closed).toEqual(['persona-picker'])
+  expect(opened).toEqual(['persona-picker', 'persona-panel'])
+})
+
+test('the slash menu’s hint names the panel and the avatar mode', async ($, on) => {
+  setup(on)
+  const hints: (string | undefined)[] = []
+  on('command.register', (_, e) => { hints.push(e.argumentHint); return { value: { command: e.name } } })
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200_000 }, rateLimits: [] } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('ui.status', () => ({ value: undefined }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  expect(hints[0]).toContain('panel')
+  expect(hints[0]).toContain('avatar')
 })

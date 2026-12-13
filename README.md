@@ -104,7 +104,7 @@ claude --plugin-dir plugins/environment-context --plugin-dir plugins/persona-hub
 
 ## 🎭 人设控制台（`/persona`）
 
-直接输入 `/persona` 会弹出和 `/model` 一样的选择框：`↑` `↓` 选择，`Enter` 确认，`Esc` 取消，也可以按数字键 `1`–`9` 直接选中。最后一项是“不使用人设”。
+直接输入 `/persona` 会弹出和 `/model` 一样的选择框：`↑` `↓` 选择，`Enter` 确认，`Esc` 取消，也可以按数字键 `1`–`9` 直接选中。最后两项是“不使用人设”和“📋 打开人设控制台”（也可以按 `P`）。
 
 | 命令 | 作用 |
 | :--- | :--- |
@@ -134,7 +134,7 @@ claude --plugin-dir plugins/environment-context --plugin-dir plugins/persona-hub
 
 ### 人设控制台面板
 
-输入 `/persona panel`（或 `/persona 面板`）打开控制台面板，需要时打开，`Esc` 关闭。面板里有：
+输入 `/persona panel`（或 `/persona 面板`）打开控制台面板，也可以在 `/persona` 选择框里按 `P` 打开；需要时打开，`Esc` 关闭。面板里有：
 
 - **人设卡片**：头像、名字、状态（`● 使用中`、`已选定 · /clear 后生效` 或 `○ 预览中（未启用）`）、徽标和简介。有第二张参考图的人设，按 `v` 在写实形象和第二形象之间切换。
 - **建议提问**：人设包 `plugin.json` 里 `suggestedPrompts` 的前 3 条。按 `a`–`c` 把提问填进输入框，面板随之关闭；不会自动发送。
