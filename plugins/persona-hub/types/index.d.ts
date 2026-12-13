@@ -2,6 +2,15 @@
 export type PersonaHubStatus = string | null
 /** Which reference image the panel's avatar shows. */
 export type PersonaHubAvatarVariant = 'realistic' | 'secondary'
+/** The usage figures the status line and the panel draw, as the engine last measured them. */
+export type PersonaHubUsage = {
+  context?: { percent?: number; tokens?: number; window?: number }
+  rateLimits?: readonly { kind: string; percentUsed: number; resetsAt?: string }[]
+  cost?: { usd: number }
+  promptCache?: { isWarm: boolean; expiresAt?: number }
+}
+/** The panel's session figures: the last usage reading and the main loop's last cache hit share. */
+export type PersonaHubStats = { usage: PersonaHubUsage | null; cacheHit: number | null }
 
 declare module 'claude-code' {
   interface PluginState {

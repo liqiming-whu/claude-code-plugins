@@ -3,6 +3,7 @@
 // reference images beside them or under assets/. Pure functions only; the
 // hooks module reads the files through `$.fs` and hands them here.
 
+import type { PersonaHubUsage } from '../types'
 import { secondaryLabelOf, type AvatarVariant } from './avatar'
 
 export type PersonaManifest = {
@@ -174,11 +175,8 @@ export function renderPersonaPrompt(persona: Persona, rawMarkdown: string): stri
 // The usage segment: the subscription's rate-limit windows (else the session's
 // cost estimate), the context window's fill, and the last turn's cache hits.
 
-export type UsageLike = {
-  context?: { percent?: number }
-  rateLimits?: readonly { kind: string; percentUsed: number }[]
-  cost?: { usd: number }
-}
+export type UsageLike = PersonaHubUsage
+type RateWindow = NonNullable<UsageLike['rateLimits']>[number]
 
 export type TokenUsage = {
   input_tokens: number
@@ -198,21 +196,111 @@ export function cacheHitPercent(usage: TokenUsage | undefined): number | null {
   return total > 0 ? Math.round((read / total) * 100) : null
 }
 
+/** The windows with a reading: 5h, then 7d, then the rest. */
+function sortedWindows(usage: UsageLike | null): RateWindow[] {
+  const rank = (kind: string) => {
+    const i = WINDOW_ORDER.indexOf(kind)
+    return i < 0 ? 99 : i
+  }
+  return [...(usage?.rateLimits ?? [])].filter(w => Number.isFinite(w.percentUsed)).sort((a, b) => rank(a.kind) - rank(b.kind))
+}
+
+const windowText = (w: RateWindow) => `${WINDOW_LABELS[w.kind] ?? w.kind} ${percent(w.percentUsed)}`
+
 export function formatQuota(usage: UsageLike | null, cacheHit: number | null): string | null {
   const parts: string[] = []
-  const windows = [...(usage?.rateLimits ?? [])]
-    .filter(w => Number.isFinite(w.percentUsed))
-    .sort((a, b) => {
-      const ia = WINDOW_ORDER.indexOf(a.kind), ib = WINDOW_ORDER.indexOf(b.kind)
-      return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib)
-    })
-  for (const w of windows) parts.push(`${WINDOW_LABELS[w.kind] ?? w.kind} ${percent(w.percentUsed)}`)
+  const windows = sortedWindows(usage)
+  for (const w of windows) parts.push(windowText(w))
   // Off a subscription there are no windows: the cost is a local estimate, labelled so.
   if (!windows.length && usage?.cost && Number.isFinite(usage.cost.usd)) parts.push(`费用≈$${usage.cost.usd.toFixed(2)}（估算）`)
   const fill = usage?.context?.percent
   if (typeof fill === 'number' && Number.isFinite(fill)) parts.push(`上下文 ${Math.round(fill)}%`)
   if (cacheHit !== null) parts.push(`缓存 ${cacheHit}%`)
   return parts.length ? `📊 ${parts.join(' · ')}` : null
+}
+
+// ---- Panel figures ---------------------------------------------------------
+
+/** The figures the panel draws, taken from a usage reading; the rest (a context breakdown) stays behind. */
+export function usageOf(u: {
+  context?: { percent?: number; tokens?: number; window?: number }
+  rateLimits?: readonly { kind: string; percentUsed: number; resetsAt?: string }[]
+  cost?: { usd: number }
+  promptCache?: { isWarm: boolean; expiresAt?: number }
+}): UsageLike {
+  const out: UsageLike = {}
+  if (u.context) {
+    const { percent: share, tokens, window: size } = u.context
+    out.context = {
+      ...(share !== undefined ? { percent: share } : {}),
+      ...(tokens !== undefined ? { tokens } : {}),
+      ...(size !== undefined ? { window: size } : {}),
+    }
+  }
+  if (u.rateLimits) out.rateLimits = u.rateLimits.map(w => ({ kind: w.kind, percentUsed: w.percentUsed, ...(w.resetsAt !== undefined ? { resetsAt: w.resetsAt } : {}) }))
+  if (u.cost) out.cost = { usd: u.cost.usd }
+  if (u.promptCache) out.promptCache = { isWarm: u.promptCache.isWarm, ...(u.promptCache.expiresAt !== undefined ? { expiresAt: u.promptCache.expiresAt } : {}) }
+  return out
+}
+
+/** A bar of `width` cells for a share out of 100. */
+export function meterBar(value: number, width = 10): string {
+  const filled = Math.round((Math.min(100, Math.max(0, value)) / 100) * width)
+  return '█'.repeat(filled) + '░'.repeat(width - filled)
+}
+
+export function compactTokens(n: number): string {
+  if (n < 1000) return String(n)
+  if (n < 1_000_000) return `${Math.round(n / 1000)}k`
+  return `${(n / 1_000_000).toFixed(1)}M`
+}
+
+/** Parts joined by ` · `; after a closing full-width bracket the dot needs no space before it. */
+const joinParts = (parts: readonly string[]) => parts.reduce((all, part) => (all ? `${all}${all.endsWith('）') ? '· ' : ' · '}${part}` : part), '')
+const pad2 = (n: number) => String(n).padStart(2, '0')
+
+/** When a window resets, on the local calendar: the time alone today, the date before it otherwise. */
+function resetText(iso: string | undefined, nowMs: number, offsetMinutes: number): string {
+  const at = iso === undefined ? NaN : Date.parse(iso)
+  if (!Number.isFinite(at)) return ''
+  const local = new Date(at + offsetMinutes * 60_000)
+  const time = `${pad2(local.getUTCHours())}:${pad2(local.getUTCMinutes())}`
+  const day = calendarDate(at, offsetMinutes)
+  const today = calendarDate(nowMs, offsetMinutes)
+  const isToday = day.year === today.year && day.month === today.month && day.day === today.day
+  return `（${isToday ? time : `${day.month}月${day.day}日 ${time}`} 重置）`
+}
+
+/** The panel's session lines; a figure the engine has not given leaves its part, or its whole line, out. */
+export function formatStatsLines(
+  input: { model: string | null; turns: number | null; usage: UsageLike | null; cacheHit: number | null },
+  nowMs: number,
+  offsetMinutes: number,
+): string[] {
+  const lines: string[] = []
+  const add = (label: string, parts: string[]) => {
+    if (parts.length) lines.push(`${label}${joinParts(parts)}`)
+  }
+  add('会话   ', [input.model ?? '', input.turns !== null ? `第 ${input.turns} 轮` : ''].filter(Boolean))
+
+  const context = input.usage?.context
+  if (typeof context?.percent === 'number' && Number.isFinite(context.percent)) {
+    const size = typeof context.tokens === 'number' && typeof context.window === 'number' ? `（${compactTokens(context.tokens)} / ${compactTokens(context.window)}）` : ''
+    lines.push(`上下文 ${meterBar(context.percent)} ${Math.round(context.percent)}%${size}`)
+  }
+
+  const cache = input.usage?.promptCache
+  const cacheParts: string[] = []
+  if (input.cacheHit !== null) cacheParts.push(`${input.cacheHit}%`)
+  if (cache && !cache.isWarm) cacheParts.push('已冷却')
+  else if (cache && typeof cache.expiresAt === 'number') cacheParts.push(`预热中，约 ${Math.max(0, Math.round((cache.expiresAt - nowMs) / 60_000))} 分钟后过期`)
+  else if (cache) cacheParts.push('预热中')
+  add('缓存   ', cacheParts)
+
+  const windows = sortedWindows(input.usage)
+  if (windows.length) add('额度   ', windows.map(w => `${windowText(w)}${resetText(w.resetsAt, nowMs, offsetMinutes)}`))
+  else if (input.usage?.cost && Number.isFinite(input.usage.cost.usd)) lines.push(`费用   ≈$${input.usage.cost.usd.toFixed(2)}（估算）`)
+  return lines
 }
 
 const SEPARATOR = '  │  '

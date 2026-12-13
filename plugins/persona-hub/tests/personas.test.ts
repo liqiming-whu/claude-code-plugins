@@ -5,6 +5,10 @@ import {
   buildPersona,
   calendarDate,
   cleanPrompts,
+  compactTokens,
+  formatStatsLines,
+  meterBar,
+  usageOf,
   matchSchedule,
   resolveStatusBadge,
   shortBadge,
@@ -201,5 +205,43 @@ describe('panel data', () => {
   test('the second image keeps its DSH name', () => {
     expect(XIAOKE.secondaryLabel).toBe('二次元')
     expect(SHEN.secondaryLabel).toBe('第二形象')
+  })
+})
+
+describe('panel figures', () => {
+  const NOW = Date.UTC(2026, 11, 7, 6, 0) // UTC+8 下是 12 月 7 日 14:00
+  test('a meter and compact token counts', () => {
+    expect(meterBar(62.4)).toBe('██████░░░░')
+    expect(meterBar(-5)).toBe('░░░░░░░░░░')
+    expect(meterBar(140)).toBe('██████████')
+    expect(compactTokens(950)).toBe('950')
+    expect(compactTokens(124_000)).toBe('124k')
+    expect(compactTokens(1_048_576)).toBe('1.0M')
+  })
+  test('every figure, with reset times on the local calendar', () => {
+    expect(formatStatsLines({
+      model: 'claude-opus-5-5', turns: 12, cacheHit: 97,
+      usage: {
+        context: { percent: 62.4, tokens: 124_000, window: 200_000 },
+        rateLimits: [
+          { kind: 'seven_day', percentUsed: 41, resetsAt: '2026-12-18T00:00:00Z' },
+          { kind: 'five_hour', percentUsed: 23, resetsAt: '2026-12-07T09:00:00Z' },
+        ],
+        promptCache: { isWarm: true, expiresAt: NOW + 52 * 60_000 },
+      },
+    }, NOW, 480)).toEqual([
+      '会话   claude-opus-5-5 · 第 12 轮',
+      '上下文 ██████░░░░ 62%（124k / 200k）',
+      '缓存   97% · 预热中，约 52 分钟后过期',
+      '额度   5h 23%（17:00 重置）· 7d 41%（12月18日 08:00 重置）',
+    ])
+  })
+  test('off a subscription the cost stands in; missing figures leave no line', () => {
+    expect(formatStatsLines({ model: null, turns: null, cacheHit: null, usage: { cost: { usd: 1.234 } } }, NOW, 480)).toEqual(['费用   ≈$1.23（估算）'])
+    expect(formatStatsLines({ model: null, turns: null, cacheHit: 40, usage: { promptCache: { isWarm: false } } }, NOW, 480)).toEqual(['缓存   40% · 已冷却'])
+  })
+  test('usage keeps only the figures the panel draws', () => {
+    const kept = usageOf({ context: { percent: 5, tokens: 10, window: 20, breakdown: {} } as never, rateLimits: [] })
+    expect(kept).toEqual({ context: { percent: 5, tokens: 10, window: 20 }, rateLimits: [] })
   })
 })
