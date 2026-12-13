@@ -1,5 +1,7 @@
 // The persona-hub values in $.state that drawings read.
 export type PersonaHubStatus = string | null
+/** Which reference image the panel's avatar shows. */
+export type PersonaHubAvatarVariant = 'realistic' | 'secondary'
 
 declare module 'claude-code' {
   interface PluginState {
