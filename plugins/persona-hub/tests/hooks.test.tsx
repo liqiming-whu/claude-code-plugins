@@ -1,7 +1,7 @@
 import type { SessionMessage } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 import { tinted } from '../hooks/personas'
-import { COMPOSE, PICKER, RUN, STATUS_LINE, TURN, setup } from './support'
+import { COMPOSE, PANEL, PICKER, RUN, STATUS_LINE, TURN, setup } from './support'
 
 test('the active persona is appended to the system prompt', async ($, on) => {
   setup(on)
@@ -171,6 +171,40 @@ test('a dated status badge shows in the status line, the list and the picker, an
   const later = await $.ui.mount(STATUS_LINE)
   expect(line.last()).toBe(`🌙 苏晚 · ${tinted('常态在线', 'sky')}`)
   await later.unmount()
+})
+
+test('a reload redraws an open picker and console with the package as edited on disk', async ($, on) => {
+  const badged = (startDay: number, endDay: number) =>
+    JSON.stringify({
+      name: 'suwan-persona',
+      displayName: '苏晚 (示例师姐)',
+      emoji: '🌙',
+      statusBadge: {
+        default: { tone: 'sky', text: '常态在线 · 适合喝口热茶慢慢写代码' },
+        schedules: [{ startDay, endDay, tone: 'rose', text: '休整第 {day}/{totalDays} 天（每月 {startDay}–{endDay} 日）· 少派重活' }],
+      },
+    })
+  const path = 'HOME/.claude/personas/suwan-persona/plugin.json'
+  const files: Record<string, string> = { [path]: badged(5, 11) }
+  setup(on, { settings: { active: 'suwan-persona' } }, files)
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+
+  await $.command.run({ command: 'persona', args: '', ...RUN })
+  const picker = await $.ui.mount(PICKER)
+  await $.command.run({ command: 'persona', args: 'panel', ...RUN })
+  const panel = await $.ui.mount(PANEL)
+  const header = async () => (await picker.find({ type: 'Text', text: /^🌙 苏晚：/ }))?.text
+  const consoleText = async () => (await panel.findAll({ type: 'Text' })).map(t => t.text ?? '').join('\n')
+  expect(await header()).toBe('🌙 苏晚：休整第 3/7 天（每月 5–11 日）· 少派重活')
+  expect(await consoleText()).toContain('休整第 3/7 天')
+
+  // The schedule moves on disk while both stay open: the reload reads it again and both redraw.
+  files[path] = badged(21, 27)
+  await $.command.run({ command: 'persona', args: 'reload', ...RUN })
+  expect(await header()).toBe('🌙 苏晚：常态在线 · 适合喝口热茶慢慢写代码')
+  expect(await consoleText()).not.toContain('休整')
+  await picker.unmount()
+  await panel.unmount()
 })
 
 test('only a compaction or load that replaces the main conversation applies a waiting switch', async ($, on) => {

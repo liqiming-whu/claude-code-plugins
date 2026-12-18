@@ -550,6 +550,8 @@ export const register: Register = on => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const s = await readSettings($)
     const list = await discover($)
+    // Read to be drawn again on a reload or a switch: the catalog is a module variable.
+    await read($, revisionAtom)
     const current = s.active
     const now = await $.clock.now()
     const rows = [
